@@ -216,7 +216,10 @@ test('start a book, read a bit, finish it, then the whole book', async (t) => {
   assert.equal(one.progress.percent, 0);
 
   const [done, again] = await Promise.all([1, 2].map(() => me.post(`/api/userbooks/${id}/finish`, { to: one.bit.to, seconds: 170 })));
-  assert.deepEqual(done, again);
+  const { newlyUnlocked: firstBadges, ...doneRest } = done;
+  const { newlyUnlocked: secondBadges, ...againRest } = again;
+  assert.deepEqual(doneRest, againRest);
+  assert.equal([...firstBadges, ...secondBadges].filter((b) => b.id === 'first_spark').length, 1);
   assert.ok(done.progress.percent > 0);
   assert.equal(done.endsChapter, one.bit.endsChapter);
   assert.deepEqual([done.endsChapter, done.tryThis, done.partial], [false, null, null], 'the idea of a chapter waits for its end');

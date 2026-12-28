@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, nextBit, progress } from './books.js';
 import { DISCOVERY_SYSTEM, FEEDBACK_SYSTEM, INSIGHT_SYSTEM, JOURNAL_MERGE_SYSTEM, JOURNAL_PROPOSAL_SYSTEM } from './prompts.js';
 import { answerPassageQuestion, getFramedBit, prefetchNextBit } from './bits-ai.js';
+import { evaluateAchievements, generatePatternInsight } from './achievements.js';
 import { generateTailoredFeedback, proposeJournalEntry } from './journal.js';
 import { harmIn, mustHear, startCall, takeTurn } from './call.js';
 import { openDb, userBookOut, userOut } from './db.js';
@@ -1009,6 +1010,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       const { chapters } = book;
       need(isIndex(to?.chapter, chapters.length) && isIndex(to?.para, chapters[to.chapter].paras.length + 1), 'That is not a place in this book.');
       let { bitWords } = userBook;
+      let newlyUnlocked = [];
       // A second tap, or a second tab, sends a place already passed: it gets the same answer and counts nothing twice.
       if (isAhead(to, userBook)) {
         // Any place up to the end of this chapter is fine: the bit may have been resized since the page was opened.
@@ -1023,6 +1025,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
                   AND (status = 'active' OR endedAt >= ?) ORDER BY answeredAt DESC LIMIT 1)`, user.id, now() - 10 * MINUTE);
           db.run("UPDATE calls SET status = 'cancelled', endedAt = ? WHERE userId = ? AND status = 'ringing' AND kind IN ('session', 'reminder')", now(), user.id);
         });
+        newlyUnlocked = evaluateAchievements(db, user.id, { tz: user.tz, now }).newlyUnlocked;
       }
       const chapter = chapters[to.para ? to.chapter : Math.max(chapters.findLastIndex((c, n) => n < to.chapter && c.paras.length), 0)];
       const endsChapter = to.para === 0 || to.para === chapters[to.chapter].paras.length;
@@ -1030,6 +1033,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         // Before the end of the chapter, its own idea or question may give away what they have not read yet.
         progress: progress(book, to), tryThis: endsChapter ? chapter.tryThis : null, askThis: endsChapter ? chapter.askThis : null, bitWords,
         endsChapter, endsBook: !nextBit(book, to, bitWords), partial: book.partial ?? null,
+        newlyUnlocked,
       };
     },
 
@@ -1132,7 +1136,11 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       await sendSpeech(req, res, user, { text: chunk.text, lang: book.language, voice: 'book' }, { 'x-chunks': String(chunks.length) }, diskKey);
     },
 
-    'GET /api/memory'({ user }) {
+    'GET /api/achievements'({ user }) {
+      return evaluateAchievements(db, user.id, { tz: user.tz, now });
+    },
+
+    async 'GET /api/memory'({ user }) {
       const notes = db.all('SELECT n.id, n.at, n.kind, n.text, ub.bookId FROM notes n JOIN userBooks ub ON ub.id = n.userBookId WHERE n.userId = ? ORDER BY n.at DESC', user.id)
         .map(({ bookId, ...note }) => ({ ...note, bookTitle: db.cover(bookId).title }));
       const { bitsRead, wordsRead } = db.get('SELECT count(*) AS bitsRead, coalesce(sum(words), 0) AS wordsRead FROM bits WHERE userId = ?', user.id);
@@ -1141,7 +1149,10 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       const hours = db.all('SELECT at FROM bits WHERE userId = ? ORDER BY at DESC LIMIT 30', user.id).map(({ at }) => localParts(at, user.tz).time.slice(0, 2));
       const count = (hour) => hours.filter((h) => h === hour).length;
       const usualTime = hours.length < 3 ? null : `${hours.toSorted((a, b) => count(b) - count(a))[0]}:00`;
-      return { notes, stats: { bitsRead, wordsRead, callsAnswered, callsThatLedToReading, usualTime } };
+      const stats = { bitsRead, wordsRead, callsAnswered, callsThatLedToReading, usualTime };
+      const achievements = evaluateAchievements(db, user.id, { tz: user.tz, now });
+      const insight = await generatePatternInsight({ db, userId: user.id, stats, tz: user.tz, now, brain: useGroq() ? groq : null });
+      return { notes, stats, achievements, insight };
     },
 
     async 'DELETE /api/memory/:id'({ req, user, id }) {

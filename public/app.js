@@ -799,6 +799,9 @@ async function read() {
         result.endsBook ? null : api(`/userbooks/${book.id}/bit`).catch(() => null),
         load().catch(() => {}),
       ]);
+      if (result.newlyUnlocked?.length) {
+        toast(`Badge unlocked: ${result.newlyUnlocked.map((b) => b.title).join(', ')}!`);
+      }
       if (id === renderId) show(afterBit(book, bit, result, next));
     }),
   });
@@ -1072,8 +1075,33 @@ function listenControl(id, at, ended) {
 
 const forgotten = new Set();
 
+// Dependency-free SVG pie/donut progress indicator.
+function donutChart(percent, label = '', size = 84) {
+  const pct = Math.max(0, Math.min(100, Math.round(percent || 0)));
+  const r = 34;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - pct / 100);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 88 88');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('class', 'donut');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `${pct}% ${label}`);
+  const track = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  for (const [k, v] of [['cx', '44'], ['cy', '44'], ['r', String(r)], ['class', 'donut-track']]) track.setAttribute(k, v);
+  const fill = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  for (const [k, v] of [['cx', '44'], ['cy', '44'], ['r', String(r)], ['class', 'donut-fill'], ['stroke-dasharray', String(circ)], ['stroke-dashoffset', String(offset)], ['transform', 'rotate(-90 44 44)']]) fill.setAttribute(k, v);
+  const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+  for (const [k, v] of [['x', '44'], ['y', '49'], ['text-anchor', 'middle'], ['class', 'donut-text']]) txt.setAttribute(k, v);
+  txt.textContent = `${pct}%`;
+  svg.append(track, fill, txt);
+  return svg;
+}
+
 async function books() {
-  const { notes, stats } = await api('/memory');
+  const { notes, stats, achievements, insight } = await api('/memory');
+  const { entries: journalEntries } = await api('/journal').catch(() => ({ entries: [] }));
   const list = h('div', { class: 'notes' });
 
   const draw = () => {
@@ -1111,14 +1139,53 @@ async function books() {
   ].map(([label, value]) => [label, value.toLocaleString('en-IN')]);
   if (stats.usualTime) numbers.push(['When you usually read', clock(stats.usualTime)]);
 
+  const overallPct = me.books.length ? Math.round(me.books.reduce((s, b) => s + (b.percent || 0), 0) / me.books.length) : 0;
+  const achBox = achievements && h('section', { class: 'panel glass achievements-card' },
+    h('div', { class: 'log-head' },
+      riyaAvatar('cheering', 'sm'),
+      h('div', null,
+        h('h2', null, `Achievements (${achievements.unlockedCount}/${achievements.totalCount})`),
+        h('p', { class: 'soft' }, 'Unlock badges as you read, answer Riya, and build your journal.'))),
+    h('ul', { class: 'badge-grid' }, achievements.all.map((b) => h('li', { class: `badge ${b.unlocked ? 'unlocked' : 'locked'}` },
+      h('strong', null, b.title),
+      h('span', { class: 'meta' }, b.desc)))));
+
+  const journalList = h('section', { class: 'panel glass journal-card' },
+    h('div', { class: 'log-head' },
+      riyaAvatar('reading', 'sm'),
+      h('div', null,
+        h('h2', null, 'Book journal timeline'),
+        h('p', { class: 'soft' }, 'Unified entries from your reading feedback and calls with Riya.'))),
+    journalEntries.length === 0
+      ? h('p', { class: 'soft' }, 'No journal entries yet. Finish a bit or end a call with Riya to draft your first entry.')
+      : h('ul', { class: 'journal-list' }, journalEntries.map((j) => h('li', { class: 'journal-item' },
+        h('p', { class: 'label' }, `${j.bookTitle} · ${j.status === 'saved' ? 'Saved' : 'Draft proposal'} · v${j.version} (${j.updatedFrom})`),
+        h('p', null, j.text),
+        h('div', { class: 'row-actions' },
+          j.status !== 'saved' && button('Save', { class: 'btn primary', onclick: async () => { await api(`/journal/${j.id}`, { method: 'PATCH', body: { status: 'saved' } }); toast('Saved to journal.'); render(false); } }),
+          button('Delete', { class: 'btn quiet', onclick: async () => { await api(`/journal/${j.id}`, { method: 'DELETE', body: {} }); toast('Entry deleted.'); render(false); } }))))));
+
+  const insightCard = insight && h('aside', { class: 'riya-bookend glass insight-card' },
+    riyaAvatar('curious', 'sm'),
+    h('div', null, h('p', { class: 'label' }, 'Riya’s pattern insight'), h('p', null, insight)));
+
   return [
     h('div', { class: 'page-title' }, heading('My books')),
+    me.books.length > 0 && h('section', { class: 'panel glass overall-progress' },
+      donutChart(overallPct, 'overall progress', 96),
+      h('div', null,
+        h('p', { class: 'label' }, 'Overall reading progress'),
+        h('h2', null, `${overallPct}% across ${me.books.length} book${me.books.length === 1 ? '' : 's'}`),
+        h('p', { class: 'soft' }, `${stats.bitsRead} bits read · ${stats.wordsRead.toLocaleString('en-IN')} words · ${achievements ? `${achievements.unlockedCount}/${achievements.totalCount} badges` : ''}`))),
+    insightCard,
     me.books.length > 0 && h('ul', { class: 'my-books' }, me.books.map(bookRow)),
     h('p', { class: 'add-book' }, link('Add another book', '#/start', 'btn ink', icon('plus'))),
+    achBox,
+    journalList,
     h('div', { class: 'columns' },
       h('section', { class: 'panel glass' },
-        h('h2', null, 'What I remember about you'),
-        h('p', { class: 'soft' }, 'So I never ask you the same thing twice. Audio from calls is not kept. Delete anything you like.'),
+        h('h2', null, 'What Riya remembers about you'),
+        h('p', { class: 'soft' }, 'So Riya never asks the same thing twice. Audio from calls is not kept. Delete anything you like.'),
         list),
       h('div', null,
         h('section', { class: 'panel glass' },
@@ -1126,7 +1193,7 @@ async function books() {
           h('dl', { class: 'stats' }, numbers.map(([label, value]) => h('div', null, h('dt', null, label), h('dd', { class: 'num' }, value))))),
         h('section', { class: 'panel glass' },
           h('h2', null, 'Delete everything'),
-          h('p', { class: 'soft' }, 'This removes your books, notes, plan and call history from Adhoori for good.'),
+          h('p', { class: 'soft' }, 'This removes your books, notes, journal, achievements, plan and call history from Adhoori for good.'),
           button('Delete everything', { class: 'btn danger', onclick: ({ currentTarget }) => act(currentTarget, eraseMe) }))))];
 }
 
