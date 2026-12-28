@@ -1377,9 +1377,16 @@ function neverCall(c) {
 function onSilence(c) {
   const { state: s } = c;
   s.silences++;
-  const patience = s.paused ? QUIET_WHILE_PAUSED : 1;
-  if (s.silences < patience) return;
-  if (s.silences > patience || s.asks.there >= 2) return end(c, 'silent', 'silent_end');
+  if (s.paused) {
+    if (s.silences < QUIET_WHILE_PAUSED) return;
+    if (s.silences > QUIET_WHILE_PAUSED) return end(c, 'silent', 'silent_end');
+    s.asks.there = (s.asks.there ?? 0) + 1;
+    s.away = true;
+    say(c, 'there');
+    return;
+  }
+  // Ask "are you still there?" up to 2 times, then announce cutting the call on the 3rd silence.
+  if ((s.asks.there ?? 0) >= 2 || s.silences >= 3) return end(c, 'silent', 'silent_end');
   s.asks.there = (s.asks.there ?? 0) + 1;
   s.away = true;
   say(c, 'there');

@@ -1006,13 +1006,15 @@ test('nothing of an uploaded book stays in the translations kept in memory', asy
   }
 });
 
-test('silence twice ends politely, at every step', async () => {
+test('silence asks twice, then announces and ends politely, at every step', async () => {
   for (const step of Object.keys(STEPS)) {
     const me = await reach(step);
     const first = await me.event('silence');
     assert.ok(has(first, 'there') && first.expects === 'speech', step);
     const second = await me.event('silence');
-    assert.ok(second.ended && has(second, 'silent_end'), step);
+    assert.ok(has(second, 'there') && !second.ended && second.expects === 'speech', step);
+    const third = await me.event('silence');
+    assert.ok(third.ended && has(third, 'silent_end'), step);
     assert.deepEqual(outcomes(me), [step === 'reflect' ? 'read' : 'silent']);
   }
   const back = await reach('question');

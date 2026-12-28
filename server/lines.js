@@ -382,9 +382,9 @@ export const LINES = {
     'en-IN': ['Hello? Can you hear me?', 'Hello, are you still there?'],
   },
   silent_end: {
-    hinglish: ['लगता है अभी सही time नहीं है। फिर बात करेंगे। Bye!'],
-    'hi-IN': ['लगता है अभी सही समय नहीं है। फिर बात करेंगे। बाय!'],
-    'en-IN': ["Looks like it's not a good time. We'll talk later. Bye!"],
+    hinglish: ['तुम्हारी आवाज़ नहीं आ रही, इसलिए मैं ये call अभी cut कर रही हूँ। फिर बात करेंगे। Bye!'],
+    'hi-IN': ['तुम्हारी आवाज़ नहीं आ रही, इसलिए मैं यह कॉल अभी काट रही हूँ। फिर बात करेंगे। बाय!'],
+    'en-IN': ["I haven't heard back from you, so I'm ending this call now. We'll talk later. Bye!"],
   },
   unclear_end: {
     hinglish: ['आवाज़ ठीक से नहीं आ रही। आराम से फिर बात करेंगे। Bye!'],

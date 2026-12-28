@@ -275,6 +275,8 @@ function talk(call, userBookId, callReason = '') {
   let wakeLock;
 
   // Two players taking turns, so the next clip can load while this one plays.
+  let silenceStep = 0; // 0 -> wait 5s & ask #1, 1 -> wait 5s & ask #2, 2 -> wait 10s & announce end
+  let firstLineLock = true; // protect Riya's opening line from premature barge-in / silence cutoff
   const decks = [new Audio(), new Audio()];
   for (const deck of decks) {
     deck.preload = 'auto';
@@ -373,7 +375,10 @@ function talk(call, userBookId, callReason = '') {
     if (current) return current.held ? play() : paint();
     const say = queue.shift();
     if (!say) {
-      if (ended) return finish();
+      if (ended) {
+        // Leave a short breath so the closing announcement finishes cleanly before switching to the summary screen.
+        return setTimeout(() => { if (!over) finish(); }, 450);
+      }
       paint();
       return waitForThem();
     }
@@ -431,6 +436,7 @@ function talk(call, userBookId, callReason = '') {
   function finished() {
     const { say } = current;
     current = null;
+    firstLineLock = false;
     if (say.chunk == null) return carryOn();
     wordsRead += countWords(say.text);
     send({ event: 'heard', chunk: say.chunk });
@@ -439,13 +445,19 @@ function talk(call, userBookId, callReason = '') {
   // -- hearing and sending --
 
   function waitForThem() {
-    if (over || busy || current || ended || !connectedAt) return;
+    if (over || busy || current || ended || !connectedAt || firstLineLock) return;
     clearTimeout(silenceTimer);
-    // Someone typing or on mute is not silent, only slow.
-    silenceTimer = setTimeout(() => send({ event: 'silence' }), mic && !muted ? 8000 : 45000);
+    // Exact cadence: ask after 5s (#1), ask again after 5s (#2), then wait 10s before announcing & cutting the call.
+    // Muted/typing users still get a generous 45s window.
+    const delay = mic && !muted && !typing ? (silenceStep >= 2 ? 10_000 : 5_000) : 45_000;
+    silenceTimer = setTimeout(() => {
+      silenceStep++;
+      send({ event: 'silence' });
+    }, delay);
   }
 
   function hearing(speechMs) {
+    if (firstLineLock) return; // never clip Riya's opening greeting with speaker bleed or mic settle noise
     if (current && !current.held) {
       if (speechMs <= 350 || current.ducked) return;
       current.ducked = true;
@@ -467,6 +479,7 @@ function talk(call, userBookId, callReason = '') {
   async function send(input, late, n = ++turnNo) {
     if (over || ended || !connectedAt) return;
     if (busy) return void inbox.push(input);
+    if (input?.event !== 'silence' && input?.event !== 'heard') silenceStep = 0;
     busy = true;
     clearTimeout(silenceTimer);
     hold();
@@ -527,14 +540,18 @@ function talk(call, userBookId, callReason = '') {
       const opened = await openMic({
         ownAudio: () => Boolean(current && !current.held && current.left === undefined),
         onSpeech: hearing,
-        onClip: (pcm) => send(toWav(pcm), Boolean(current) && (!heardAt || performance.now() - pcm.length / 16 < heardAt + 1000)), // nobody answers a question in its first second
+        onClip: (pcm) => {
+          if (firstLineLock) return;
+          silenceStep = 0;
+          send(toWav(pcm), Boolean(current) && (!heardAt || performance.now() - pcm.length / 16 < heardAt + 1000)); // nobody answers a question in its first second
+        },
         onLost: () => { refused = 'missing'; setTyping(true); },
       });
       if (mine !== micTry) return opened.stop();
       mic = opened;
       refused = false;
       paint();
-      waitForThem();
+      if (!firstLineLock) waitForThem();
     } catch (err) {
       if (mine !== micTry) return;
       refused = err.name === 'NotAllowedError' ? 'blocked' : 'missing';
@@ -574,8 +591,12 @@ function talk(call, userBookId, callReason = '') {
     } catch (err) {
       return finish(err.message);
     }
-    // Do not talk over the permission question, but do not wait for it for ever.
+    // Do not talk over the permission question, and give the audio output/Bluetooth route ~900ms to settle so Riya's first line is clearly audible.
     if (!typing) await Promise.race([micSettled, new Promise((done) => { stopAsking = done; setTimeout(done, 10000); })]);
+    if (over) return;
+    if (turn.says?.[0]) load(decks[0], turn.says[0]);
+    hint.textContent = 'Connecting Riya…';
+    await new Promise((done) => setTimeout(done, 900));
     if (over) return;
     connectedAt = Date.now();
     take(turn);
