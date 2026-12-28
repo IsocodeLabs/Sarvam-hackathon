@@ -342,3 +342,5 @@ h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
 .journal-list { display: grid; gap: 12px; margin-top: 12px; }
 .journal-item { padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r-md); background: var(--field); }
 .journal-item p + .meta { margin-top: 6px; }
+.gcal-card { grid-column: 1 / -1; }
+.book-settings-fields { display: grid; gap: 12px; margin: 14px 0 18px; }

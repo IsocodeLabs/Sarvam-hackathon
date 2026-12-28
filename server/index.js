@@ -16,6 +16,7 @@ import { openDb, userBookOut, userOut } from './db.js';
 import { enrichChapter, fallbackEnrichment, pickChapter } from './enrich.js';
 import { CALL_WINDOW, PLANS, localParts, toUtc } from './planner.js';
 import { isPushEndpoint, publicKey, pushRing } from './push.js';
+import * as gcal from './gcal.js';
 import * as groq from './groq.js';
 import * as sarvam from './sarvam.js';
 import { cancelPromises, callsFrom, endCall, nextCallAt, promiseCall, resumeRings, stopCalling, tick } from './scheduler.js';
@@ -251,6 +252,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
 
   // --- readers ---
 
+  const oauthStates = new Map();
   const hash = (rid) => createHash('sha256').update(rid).digest('hex');
   const ridOf = (req) => /(?:^|;\s*)rid=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
   const userOf = (req) => {
@@ -415,6 +417,13 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         const { tz } = db.get('SELECT tz FROM users WHERE id = ?', call.userId);
         const when = new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(next);
         addNote(call.userId, userBook.id, 'promise', `You asked for a call on ${when}`);
+        const scheduled = db.get("SELECT id FROM calls WHERE userId = ? AND status = 'scheduled' ORDER BY dueAt DESC LIMIT 1", call.userId);
+        if (scheduled && gcal.isConfigured()) {
+          gcal.syncCallEvent(db, {
+            userId: call.userId, callId: scheduled.id, bookTitle: db.cover(userBook.bookId).title,
+            reason: 'Promised reading call with Riya', startMs: next, tz,
+          }).catch(() => {});
+        }
       }
     } else if (effect.type === 'plan') {
       stopCalling(db, call.userId);
@@ -712,12 +721,61 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     'GET /api/config': () => ({
       live: sarvam.hasKey(),
       groqLive: groq.hasKey(),
+      googleConfigured: gcal.isConfigured(),
       brainProvider: groq.hasKey() ? 'groq' : 'sarvam',
       languages: sarvam.LANGS.map(({ id, label }) => ({ id, label })),
       plans: Object.entries(PLANS).map(([id, { label, callsPerDay }]) => ({ id, label, callsPerDay })),
       window: CALL_WINDOW,
       pushKey,
     }),
+
+    'GET /api/integrations/google/status'({ user }) {
+      const row = db.get('SELECT email, calendarId, connectedAt FROM googleAuth WHERE userId = ?', user.id);
+      return { configured: gcal.isConfigured(), connected: Boolean(row), email: row?.email ?? '', calendarId: row?.calendarId ?? 'primary', connectedAt: row?.connectedAt ?? null };
+    },
+
+    'GET /api/integrations/google/start'({ req, res, user }) {
+      if (!gcal.isConfigured()) throw new HttpError(503, 'Google Calendar is ready in code, waiting for GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env.');
+      const state = randomBytes(16).toString('base64url');
+      oauthStates.set(state, { userId: user.id, exp: now() + 10 * MINUTE });
+      const proto = trustProxy && req.headers['x-forwarded-proto']?.split(',')[0].trim() === 'https' ? 'https' : 'http';
+      const origin = `${proto}://${req.headers.host || 'localhost:3000'}`;
+      res.writeHead(302, { location: gcal.authUrl({ state, origin }) }).end();
+    },
+
+    async 'GET /api/integrations/google/callback'({ req, res, query }) {
+      const code = query.get('code');
+      const state = query.get('state');
+      const entry = state && oauthStates.get(state);
+      oauthStates.delete(state);
+      if (!code || !entry || entry.exp < now()) {
+        res.writeHead(302, { location: '/#/calls?google=error' }).end();
+        return;
+      }
+      try {
+        const proto = trustProxy && req.headers['x-forwarded-proto']?.split(',')[0].trim() === 'https' ? 'https' : 'http';
+        const origin = `${proto}://${req.headers.host || 'localhost:3000'}`;
+        const tokens = await gcal.exchangeCode({ code, origin });
+        const info = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', { headers: { authorization: `Bearer ${tokens.access_token}` } }).then((r) => r.json()).catch(() => ({}));
+        const enc = tokens.refresh_token ? gcal.encryptToken(db, tokens.refresh_token) : (db.get('SELECT refreshTokenEnc FROM googleAuth WHERE userId = ?', entry.userId)?.refreshTokenEnc ?? '');
+        db.run(
+          `INSERT INTO googleAuth (userId, email, refreshTokenEnc, accessToken, expiresAt, calendarId, connectedAt)
+           VALUES (?, ?, ?, ?, ?, 'primary', ?)
+           ON CONFLICT (userId) DO UPDATE SET email = excluded.email, refreshTokenEnc = excluded.refreshTokenEnc, accessToken = excluded.accessToken, expiresAt = excluded.expiresAt`,
+          entry.userId, info.email || '', enc, tokens.access_token || '', now() + (tokens.expires_in ?? 3600) * 1000, now(),
+        );
+        res.writeHead(302, { location: '/#/calls?google=connected' }).end();
+      } catch (err) {
+        logError(err);
+        res.writeHead(302, { location: '/#/calls?google=error' }).end();
+      }
+    },
+
+    async 'POST /api/integrations/google/disconnect'({ req, user }) {
+      await readJson(req);
+      db.run('DELETE FROM googleAuth WHERE userId = ?', user.id);
+      return { ok: true };
+    },
 
     'GET /api/ai/usage': () => ({
       provider: groq.hasKey() ? 'groq' : 'sarvam',
@@ -881,26 +939,32 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     },
 
     async 'PATCH /api/userbooks/:id'({ req, user, id }) {
-      const { chapter, para = 0, status } = await readJson(req);
+      const { chapter, para = 0, status, reminderEnabled, callTime, planOverride, syncCalendar } = await readJson(req);
       const userBook = ownUserBook(user, id);
       const book = db.book(userBook.bookId);
-      need(chapter !== undefined || status !== undefined, 'Send a chapter or a status.');
+      const hasSettings = [reminderEnabled, callTime, planOverride, syncCalendar].some((v) => v !== undefined);
+      need(chapter !== undefined || status !== undefined || hasSettings, 'Send a chapter, status, or setting.');
       need(chapter === undefined || isIndex(chapter, book.chapters.length), 'That chapter does not exist.');
       need(para === 0 || isIndex(para, book.chapters[chapter]?.paras.length), 'That is not a place in this book.');
       need([undefined, 'dropped', 'reading'].includes(status), 'A book can be set to reading or dropped.');
+      need(planOverride === undefined || planOverride === null || planOverride === '' || Object.hasOwn(PLANS, planOverride), 'Pick Read, ReadSure, or ReadSure+.');
+      need(callTime === undefined || callTime === null || callTime === '' || (/^([01]\d|2[0-3]):[0-5]\d$/.test(callTime) && callTime >= CALL_WINDOW.from && callTime <= CALL_WINDOW.to), `Pick a call time between ${CALL_WINDOW.from} and ${CALL_WINDOW.to}.`);
       db.tx(() => {
-        // Picking up a finished book again starts it from the beginning.
-        const jump = chapter ?? (status === 'reading' && !nextBit(book, userBook, userBook.bitWords) ? 0 : undefined);
-        if (jump !== undefined) db.run('UPDATE userBooks SET chapter = ?, para = ? WHERE id = ?', jump, para, id);
-        setBookStatus(userBook, status ?? 'reading');
-        if (status !== 'dropped') db.run('UPDATE users SET activeUserBookId = coalesce(activeUserBookId, ?) WHERE id = ?', id, user.id);
-        if (chapter !== undefined && !status) {
-          // Finishing the book may have made another one the active one, and this is the one they are going back to.
-          db.run('UPDATE users SET activeUserBookId = ? WHERE id = ?', id, user.id);
-          // Going back to where the last bit began means it was not read after all: it must not count twice, or stop today's call.
-          const words = progress(book, { chapter, para }).wordsLeft - progress(book, userBook).wordsLeft;
-          db.run('DELETE FROM bits WHERE callId IS NULL AND words = ? AND rowid = (SELECT max(rowid) FROM bits WHERE userBookId = ?)', words, id);
+        if (chapter !== undefined || status !== undefined) {
+          const jump = chapter ?? (status === 'reading' && !nextBit(book, userBook, userBook.bitWords) ? 0 : undefined);
+          if (jump !== undefined) db.run('UPDATE userBooks SET chapter = ?, para = ? WHERE id = ?', jump, para, id);
+          setBookStatus(userBook, status ?? 'reading');
+          if (status !== 'dropped') db.run('UPDATE users SET activeUserBookId = coalesce(activeUserBookId, ?) WHERE id = ?', id, user.id);
+          if (chapter !== undefined && !status) {
+            db.run('UPDATE users SET activeUserBookId = ? WHERE id = ?', id, user.id);
+            const words = progress(book, { chapter, para }).wordsLeft - progress(book, userBook).wordsLeft;
+            db.run('DELETE FROM bits WHERE callId IS NULL AND words = ? AND rowid = (SELECT max(rowid) FROM bits WHERE userBookId = ?)', words, id);
+          }
         }
+        if (reminderEnabled !== undefined) db.run('UPDATE userBooks SET reminderEnabled = ? WHERE id = ?', reminderEnabled ? 1 : 0, id);
+        if (callTime !== undefined) db.run('UPDATE userBooks SET callTime = ? WHERE id = ?', callTime || null, id);
+        if (planOverride !== undefined) db.run('UPDATE userBooks SET planOverride = ? WHERE id = ?', planOverride || null, id);
+        if (syncCalendar !== undefined) db.run('UPDATE userBooks SET syncCalendar = ? WHERE id = ?', syncCalendar ? 1 : 0, id);
       });
       return { userBook: userBookOut(ownUserBook(user, id)) };
     },

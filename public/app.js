@@ -1194,6 +1194,30 @@ async function calls() {
           h('p', { class: 'meta' }, `${c.chapterTitle} · ${when(c.endedAt || c.rungAt || c.dueAt)}${c.led ? ' · Led to reading' : ''}`)),
         !voiceOff() && c.status === 'missed' && button('Call back', { class: 'btn', onclick: () => callNow(c.userBookId) })))));
 
+  const gcalStatus = await api('/integrations/google/status').catch(() => ({ configured: false, connected: false, email: '' }));
+  const gcalSection = h('section', { class: 'panel glass gcal-card' },
+    h('h2', null, 'Google Calendar'),
+    gcalStatus.connected
+      ? [
+        h('p', { class: 'soft' }, `Connected${gcalStatus.email ? ` as ${gcalStatus.email}` : ''}. Scheduled calls and promised callbacks sync automatically to your primary calendar.`),
+        h('div', { class: 'row-actions' }, button('Disconnect', {
+          class: 'btn quiet',
+          onclick: async () => {
+            await api('/integrations/google/disconnect', { method: 'POST', body: {} });
+            toast('Google Calendar disconnected.');
+            render(false);
+          },
+        })),
+      ]
+      : [
+        h('p', { class: 'soft' }, gcalStatus.configured
+          ? 'Auto-schedule reading reminders, planned calls, and promised callbacks directly on Google Calendar. Demo mode: enabled for added Google test accounts while OAuth verification is pending.'
+          : 'Google Calendar integration is built and ready. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env to activate one-click OAuth syncing.'),
+        h('div', { class: 'row-actions' }, gcalStatus.configured
+          ? h('a', { class: 'btn ink', href: '/api/integrations/google/start' }, 'Connect Google Calendar')
+          : button('Connect Google Calendar (setup pending)', { class: 'btn', onclick: () => toast('Add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET to .env to activate.') })),
+      ]);
+
   return [h('div', { class: 'calls' },
     h('section', { class: 'next panel glass' },
       h('p', { class: 'label' }, 'Next call with Riya'),
@@ -1205,6 +1229,7 @@ async function calls() {
       bell),
     setting('Shall Riya call you?', plans),
     setting('When and how', field('Call time', time, timeHint), field('We talk in', lang, 'The book is always read in its own language.')),
+    gcalSection,
     logSection)];
 }
 
@@ -1257,6 +1282,38 @@ async function notifications() {
   return row;
 }
 
+function openBookSettings(book) {
+  const timeEl = h('input', { type: 'time', min: config.window.from, max: config.window.to, value: book.callTime || me.user.sessionTime });
+  const planEl = h('select', null,
+    h('option', { value: '', selected: !book.planOverride }, `Use default (${me.user.plan})`),
+    ...config.plans.map((p) => h('option', { value: p.id, selected: book.planOverride === p.id }, p.label)));
+  const remEl = h('input', { type: 'checkbox', checked: book.reminderEnabled !== 0 });
+  const gcalEl = h('input', { type: 'checkbox', checked: Boolean(book.syncCalendar) });
+  const dlg = h('dialog', { class: 'ask journal-dlg' },
+    h('h2', null, `Settings · ${book.title}`),
+    h('div', { class: 'book-settings-fields' },
+      field('Book call time override', timeEl, `Between ${windowText()}, your time.`),
+      field('Call plan for this book', planEl),
+      h('label', { class: 'disc-voice' }, remEl, ' Enable in-app reminders for this book'),
+      h('label', { class: 'disc-voice' }, gcalEl, ' Auto-sync calls for this book to Google Calendar')),
+    h('div', { class: 'ask-actions' },
+      button('Save settings', {
+        class: 'btn primary',
+        onclick: async () => {
+          await api(`/userbooks/${book.id}`, {
+            method: 'PATCH',
+            body: { callTime: timeEl.value || null, planOverride: planEl.value || null, reminderEnabled: remEl.checked, syncCalendar: gcalEl.checked },
+          }).catch((e) => toast(e.message));
+          dlg.close(); dlg.remove();
+          toast('Book settings saved.');
+          render(false);
+        },
+      }),
+      button('Close', { class: 'btn quiet', onclick: () => { dlg.close(); dlg.remove(); } })));
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
 const bookRow = (() => {
   const change = (work) => async () => {
     await work();
@@ -1285,6 +1342,7 @@ const bookRow = (() => {
           open && book.status === 'reading' && link('Read', '#/read', 'btn primary'),
           book.status !== 'reading' && readNow(book.status === 'dropped' ? 'Pick it up again' : 'Read it again', book),
           book.status === 'reading' && !open && readNow('Read this one', book),
+          button('Settings', { class: 'btn', onclick: () => openBookSettings(book) }),
           book.status === 'reading' && press('Stop', async () => {
             await setStatus(book.id, 'dropped');
             const undo = async () => {
