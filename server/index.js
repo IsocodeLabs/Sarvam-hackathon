@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, nextBit, progress } from './books.js';
+import { DISCOVERY_SYSTEM, FEEDBACK_SYSTEM, INSIGHT_SYSTEM, JOURNAL_MERGE_SYSTEM, JOURNAL_PROPOSAL_SYSTEM } from './prompts.js';
 import { answerPassageQuestion, getFramedBit, prefetchNextBit } from './bits-ai.js';
 import { harmIn, mustHear, startCall, takeTurn } from './call.js';
 import { openDb, userBookOut, userOut } from './db.js';
@@ -778,19 +779,20 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       }),
 
     async 'POST /api/books/start'({ req, user }) {
-      const { bookId, chapter, reasonKind, reasonText = '' } = await readJson(req);
+      const { bookId, chapter, reasonKind = 'other', reasonText = '', isFresh = false, discoveryWhy = '' } = await readJson(req);
       need(typeof bookId === 'string', 'Pick a book first.');
       if (!db.get('SELECT 1 FROM books WHERE id = ? AND (ownerId IS NULL OR ownerId = ?)', bookId, user.id)) throw notFound();
       const book = db.book(bookId);
       need(isIndex(chapter, book.chapters.length), 'Pick the chapter where you stopped.');
       need(REASONS.includes(reasonKind), 'Pick why you started this book.');
       const reason = cleanText(reasonText, 500, 'Keep your reason under 500 characters.');
+      const discWhy = cleanText(discoveryWhy, 300, 'Keep it under 300 characters.');
       kindWords(reason);
       const userBook = db.tx(() => {
-        db.run(`INSERT INTO userBooks (id, userId, bookId, reasonKind, reasonText, chapter, bitWords) VALUES (?, ?, ?, ?, ?, ?, ?)
+        db.run(`INSERT INTO userBooks (id, userId, bookId, reasonKind, reasonText, chapter, bitWords, isFresh, discoveryWhy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (userId, bookId) DO UPDATE SET reasonKind = excluded.reasonKind, reasonText = excluded.reasonText, reasonSpoken = NULL,
-                chapter = excluded.chapter, para = 0, status = 'reading'`,
-          randomUUID(), user.id, bookId, reasonKind, reason, chapter, BIT_WORDS.start);
+                chapter = excluded.chapter, para = 0, status = 'reading', isFresh = excluded.isFresh, discoveryWhy = excluded.discoveryWhy`,
+          randomUUID(), user.id, bookId, reasonKind, reason, chapter, BIT_WORDS.start, isFresh ? 1 : 0, discWhy || null);
         const row = db.get('SELECT * FROM userBooks WHERE userId = ? AND bookId = ?', user.id, bookId);
         db.run('UPDATE users SET activeUserBookId = ? WHERE id = ?', row.id, user.id);
         db.run("DELETE FROM notes WHERE userBookId = ? AND kind = 'reason'", row.id);
@@ -799,12 +801,65 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       });
       enrichMore();
       let suggestion = null;
-      if (reason && (useGroq() || !voiceProblem(user)) && allow(`paid:${user.id}`, 60, MINUTE)) {
+      if (!isFresh && reason && (useGroq() || !voiceProblem(user)) && allow(`paid:${user.id}`, 60, MINUTE)) {
         if (!voiceProblem(user) && ['hinglish', 'hi-IN'].includes(user.lang) && inLatinLetters(reason)) spellOut(user, userBook.id, reason).catch(logError);
         const pick = await (useGroq() ? pickChapter(book, reason, groq) : paid(user, 0.1, () => pickChapter(book, reason))).catch(() => null);
         if (pick && pick.confidence >= 0.45 && pick.chapter !== chapter) suggestion = { chapter: pick.chapter, title: book.chapters[pick.chapter].title };
       }
       return { userBook: userBookOut(userBook), suggestion };
+    },
+
+    async 'POST /api/dictate'({ req, user }) {
+      const audio = await listening(user, req, () => readBody(req, 1.5 * 1024 * KB));
+      slowDown(user);
+      needVoice(user);
+      const { text } = await paid(user, 0.25, () => sarvam.transcribe(audio, { mime: 'audio/wav', lang: user.lang, timeoutMs: 8000 }));
+      return { text: text.trim() };
+    },
+
+    async 'POST /api/discovery/:bookId/message'({ req, user, bookId }) {
+      if (!db.get('SELECT 1 FROM books WHERE id = ? AND (ownerId IS NULL OR ownerId = ?)', bookId, user.id)) throw notFound();
+      const book = db.book(bookId);
+      const { text } = await readJson(req);
+      const clean = cleanText(text, 500, 'Keep your message under 500 characters.');
+      need(clean, 'Write or dictate a message first.');
+      kindWords(clean);
+      const row = db.get('SELECT * FROM discoveries WHERE userId = ? AND bookId = ?', user.id, bookId);
+      const history = row ? JSON.parse(row.messages || '[]') : [];
+      const nextHistory = [...history.slice(-8), { role: 'user', content: clean }];
+      const ch1 = book.chapters[0] ?? {};
+      const context = `<book>${book.title} by ${book.author || 'unknown'} (${book.kind})</book>\n<chapter_1_title>${ch1.title || ''}</chapter_1_title>\n<chapter_1_hook>${ch1.hook || ''}</chapter_1_hook>\n<conversation>\n${nextHistory.map((m) => `${m.role}: ${m.content}`).join('\n')}\n</conversation>`;
+      let reply = `This ${book.kind === 'fiction' ? 'story' : 'book'} starts with a sharp opening—try the first 3 minutes with me and see if it hooks you!`;
+      let suggestedWhy = '';
+      if (useGroq()) {
+        try {
+          const out = await groq.chatJson({
+            system: DISCOVERY_SYSTEM,
+            user: context,
+            name: 'discovery_reply',
+            chain: 'chat',
+            maxTokens: 260,
+            timeoutMs: 8000,
+            schema: { type: 'object', properties: { reply: { type: 'string' }, suggestedWhy: { type: 'string' } }, required: ['reply', 'suggestedWhy'], additionalProperties: false },
+          });
+          if (out?.reply) reply = String(out.reply).trim().slice(0, 420);
+          if (out?.suggestedWhy) suggestedWhy = String(out.suggestedWhy).trim().slice(0, 140);
+        } catch { /* keep warm fallback */ }
+      }
+      const saved = [...nextHistory, { role: 'assistant', content: reply }].slice(-12);
+      db.run(
+        `INSERT INTO discoveries (id, userId, bookId, messages, derivedWhy, updatedAt) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (userId, bookId) DO UPDATE SET messages = excluded.messages, derivedWhy = excluded.derivedWhy, updatedAt = excluded.updatedAt`,
+        row?.id ?? randomUUID(), user.id, bookId, JSON.stringify(saved), suggestedWhy || row?.derivedWhy || '', now(),
+      );
+      return { reply, suggestedWhy, messages: saved };
+    },
+
+    async 'GET /api/discovery/:bookId/speak'({ req, res, user, bookId, query }) {
+      if (!db.get('SELECT 1 FROM books WHERE id = ? AND (ownerId IS NULL OR ownerId = ?)', bookId, user.id)) throw notFound();
+      const text = String(query.get('text') ?? '').trim().slice(0, 450);
+      need(text, 'Nothing to speak.');
+      await sendSpeech(req, res, user, { text, lang: user.lang, voice: 'friend' });
     },
 
     async 'POST /api/books/upload'({ req, user }) {

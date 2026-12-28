@@ -498,48 +498,156 @@ const missingText = (pages) => {
 
 const toChapters = (book) => book.chapters.map(({ title }, index) => ({ value: index, title: chapterName(index, title), lang: book.language }));
 
+// Reusable microphone dictation helper (uses Saaras v4 via POST /api/dictate).
+function dictateButton(targetInput, onDone) {
+  let rec = null;
+  let btn;
+  btn = button('Dictate', {
+    class: 'btn quiet',
+    title: 'Speak instead of typing',
+    onclick: async () => {
+      if (rec) {
+        rec.stop();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const { toWav } = await import('./recorder.js');
+        const ctx = new AudioContext({ sampleRate: 16000 });
+        const src = ctx.createMediaStreamSource(stream);
+        const proc = ctx.createScriptProcessor(4096, 1, 1);
+        const chunks = [];
+        proc.onaudioprocess = (e) => {
+          const f32 = e.inputBuffer.getChannelData(0);
+          const i16 = new Int16Array(f32.length);
+          for (let i = 0; i < f32.length; i++) i16[i] = Math.max(-32768, Math.min(32767, f32[i] * 32767));
+          chunks.push(i16);
+        };
+        src.connect(proc);
+        proc.connect(ctx.destination);
+        btn.textContent = 'Stop recording';
+        rec = {
+          stop: async () => {
+            rec = null;
+            btn.textContent = 'Transcribing…';
+            proc.disconnect();
+            src.disconnect();
+            stream.getTracks().forEach((t) => t.stop());
+            await ctx.close().catch(() => {});
+            const total = chunks.reduce((s, c) => s + c.length, 0);
+            const pcm = new Int16Array(total);
+            let off = 0;
+            for (const c of chunks) { pcm.set(c, off); off += c.length; }
+            try {
+              const res = await fetch('/api/dictate', { method: 'POST', headers: { 'x-adhoori': '1', 'content-type': 'audio/wav' }, body: toWav(pcm, 16000) });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || 'Could not transcribe.');
+              if (data.text) {
+                targetInput.value = targetInput.value.trim() ? `${targetInput.value.trim()} ${data.text}` : data.text;
+                targetInput.dispatchEvent(new Event('input'));
+                onDone?.(data.text);
+              }
+            } catch (err) {
+              toast(err.message);
+            } finally {
+              btn.textContent = 'Dictate';
+            }
+          },
+        };
+      } catch {
+        toast('Microphone access is needed for voice dictation.');
+      }
+    },
+  });
+  return btn;
+}
+
 function whereStopped() {
   const { book } = draft;
   return stepTaps({
-    title: 'Where did you stop?',
-    lead: 'A rough guess is fine. You carry on from the start of that chapter.',
+    title: 'Where are you starting?',
+    lead: 'Start completely fresh from page 1, or pick the chapter where you stopped.',
     back: 'start',
     items: toChapters(book).map((item) => ({ ...item, current: item.value === draft.chapter })),
     onpick(chapter) {
       draft.chapter = chapter;
+      draft.isFresh = false;
       return afterChapter();
     },
-  }, () => book.missing?.length > 0 && h('p', null, missingText(book.missing)));
+  },
+  () => book.missing?.length > 0 && h('p', null, missingText(book.missing)),
+  (pick) => h('div', { class: 'fresh-row' }, button('Start completely fresh from page 1', {
+    class: 'btn primary wide',
+    onclick: () => { draft.isFresh = true; pick(0); },
+  })));
 }
 
 // A book with one chapter has no place to choose, but pages that could not be read are named there.
 const firstStep = () => (draft.book.chapters.length > 1 || draft.book.missing?.length ? 'start/where' : afterChapter());
 const beforeWhy = () => (draft.book.chapters.length > 1 ? 'start/where' : 'start');
-// Nobody starts a story for their career, so a story does not ask why.
-const afterChapter = () => (draft.book.kind === 'fiction' ? startBook('story', '') : 'start/why');
+// Why is now optional for both fiction and nonfiction, with optional Riya discovery chat.
+const afterChapter = () => 'start/why';
 
 // Someone who has read here before has already said when to call.
 const lastStep = () => (me.books.some(({ lastReadAt }) => lastReadAt) ? 'read' : 'start/when');
 
-async function startBook(reasonKind, reasonText) {
+async function startBook(reasonKind, reasonText, discoveryWhy = '') {
   const mine = draft;
-  const body = { bookId: draft.book.id, chapter: draft.chapter ?? 0, reasonKind, reasonText };
+  const body = { bookId: draft.book.id, chapter: draft.chapter ?? 0, reasonKind, reasonText, isFresh: Boolean(draft.isFresh), discoveryWhy };
   const { userBook, suggestion } = await api('/books/start', { method: 'POST', body });
   Object.assign(mine, body, { userBook, suggestion });
   return suggestion ? 'start/offer' : lastStep();
 }
 
 function whyStarted() {
-  const words = h('input', { type: 'text', name: 'reasonText', maxlength: 500, autocomplete: 'off', value: draft.reasonText, oninput: () => { draft.reasonText = words.value; keepDraft(); } });
+  const { book } = draft;
+  const words = h('input', { type: 'text', name: 'reasonText', maxlength: 500, placeholder: 'Optional — leave blank if unsure', autocomplete: 'off', value: draft.reasonText || '', oninput: () => { draft.reasonText = words.value; keepDraft(); } });
+  const chatLog = h('div', { class: 'disc-log' });
+  const chatInput = h('input', { type: 'text', maxlength: 400, placeholder: 'Ask Riya if this book is right for you…' });
+  const whyChip = h('div', { class: 'disc-why' });
+  const speakToggle = h('input', { type: 'checkbox', checked: false });
+  const sendChat = async () => {
+    const q = chatInput.value.trim();
+    if (!q) return;
+    chatInput.value = '';
+    chatLog.append(h('p', { class: 'disc-msg user' }, q));
+    try {
+      const { reply, suggestedWhy } = await api(`/discovery/${book.id}/message`, { method: 'POST', body: { text: q } });
+      chatLog.append(h('p', { class: 'disc-msg riya' }, `Riya: ${reply}`));
+      if (speakToggle.checked && !voiceOff()) {
+        new Audio(`/api/discovery/${book.id}/speak?text=${encodeURIComponent(reply)}`).play().catch(() => {});
+      }
+      if (suggestedWhy) {
+        whyChip.replaceChildren(button(`Use this reason: "${suggestedWhy}"`, {
+          class: 'btn',
+          onclick: () => { words.value = suggestedWhy; draft.reasonText = suggestedWhy; draft.discoveryWhy = suggestedWhy; keepDraft(); },
+        }));
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  const discPanel = h('details', { class: 'disc-box' },
+    h('summary', null, riyaAvatar('curious', 'sm'), ' Not sure yet? Talk to Riya about this book (text or voice)'),
+    chatLog,
+    whyChip,
+    h('div', { class: 'disc-row' },
+      chatInput,
+      !voiceOff() && dictateButton(chatInput),
+      button('Send', { class: 'btn primary', onclick: sendChat })),
+    !voiceOff() && h('label', { class: 'disc-voice' }, speakToggle, ' Play Riya’s reply aloud'));
+
   return stepTaps({
-    title: 'Why did you start it?',
-    lead: 'I will remind you of this on the day you feel like giving up again.',
+    title: 'Why this book? (Optional)',
+    lead: 'Skip if you’re just curious—or chat with Riya below to decide if you want to read it.',
     back: beforeWhy(),
-    items: REASONS.map(([value, title]) => ({ value, title, current: value === draft.reasonKind })),
-    onpick: (reasonKind) => startBook(reasonKind, words.value.trim()),
-  }, (pick) => h('form', { class: 'or', onsubmit: (event) => { event.preventDefault(); if (words.value.trim()) pick('other'); else words.focus(); } },
-    field('Say it in your own words, or tap one below', words),
-    h('button', { class: 'btn ink', type: 'submit' }, 'Next')));
+    items: (book.kind === 'fiction' ? [['story', 'Just for the story'], ...REASONS] : REASONS).map(([value, title]) => ({ value, title, current: value === draft.reasonKind })),
+    onpick: (reasonKind) => startBook(reasonKind, words.value.trim(), draft.discoveryWhy || ''),
+  },
+  (pick) => h('form', { class: 'or', onsubmit: (event) => { event.preventDefault(); pick(words.value.trim() ? 'other' : (book.kind === 'fiction' ? 'story' : 'other')); } },
+    field('In your own words (optional)', words),
+    h('button', { class: 'btn ink', type: 'submit' }, words.value.trim() ? 'Continue' : 'Skip')),
+  () => discPanel);
 }
 
 function offerChapter() {
