@@ -68,9 +68,11 @@ CREATE INDEX IF NOT EXISTS journalByBook ON journal (userId, userBookId, updated
 const ADDED = [['userBooks', 'reasonSpoken', 'TEXT'], ['users', 'spentOn', 'TEXT'], ['users', 'spent', 'REAL NOT NULL DEFAULT 0'],
   ['calls', 'shown', 'INTEGER NOT NULL DEFAULT 0'], ['calls', 'turnNo', 'INTEGER'],
   ['calls', 'reason', 'TEXT'], ['calls', 'calendarEventId', 'TEXT'], ['calls', 'seen', 'INTEGER NOT NULL DEFAULT 0'],
+  ['calls', 'space', 'TEXT'], ['calls', 'meta', 'TEXT'],
   ['userBooks', 'reminderEnabled', 'INTEGER NOT NULL DEFAULT 1'], ['userBooks', 'callTime', 'TEXT'],
   ['userBooks', 'planOverride', 'TEXT'], ['userBooks', 'syncCalendar', 'INTEGER NOT NULL DEFAULT 0'],
-  ['userBooks', 'isFresh', 'INTEGER NOT NULL DEFAULT 0'], ['userBooks', 'discoveryWhy', 'TEXT']];
+  ['userBooks', 'isFresh', 'INTEGER NOT NULL DEFAULT 0'], ['userBooks', 'discoveryWhy', 'TEXT'],
+  ['userBooks', 'coveredSummary', 'TEXT']];
 
 // Keeps the last things put in, up to `limit` in size together.
 function shelf(limit) {

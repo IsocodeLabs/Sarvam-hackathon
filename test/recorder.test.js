@@ -97,6 +97,8 @@ async function call(t, { lang = 'en-IN', answers = [] } = {}) {
   t.after(async () => { find('call-btn-end')[0]?.onclick(); await settle(); find('call-btn').at(-1).onclick(); await settle(); });
   screen.startCallNow('book');
   await settle();
+  t.mock.timers.tick(900); // pass the 900 ms opening audio settle delay
+  await settle();
 }
 const screen = { sent: [], playing: null };
 Object.assign(screen, await import('../public/call-ui.js'));
@@ -203,5 +205,7 @@ test('choosing to type during the microphone question starts the call at once', 
   await call(t);
   assert.equal(find('call-state')[0].textContent, 'Connecting');
   await tap('Type');
+  t.mock.timers.tick(900);
+  await settle();
   assert.equal(find('call-state')[0].textContent, 'Speaking');
 });

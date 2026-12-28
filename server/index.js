@@ -14,7 +14,7 @@ import { evaluateAchievements, generatePatternInsight } from './achievements.js'
 import { generateTailoredFeedback, proposeJournalEntry } from './journal.js';
 import { harmIn, mustHear, startCall, takeTurn } from './call.js';
 import { openDb, userBookOut, userOut } from './db.js';
-import { enrichChapter, fallbackEnrichment, pickChapter } from './enrich.js';
+import { enrichChapter, fallbackBookSummary, fallbackEnrichment, generateBookOverview, pickChapter, updateCoveredSummary } from './enrich.js';
 import { CALL_WINDOW, PLANS, localParts, toUtc } from './planner.js';
 import { isPushEndpoint, publicKey, pushRing } from './push.js';
 import * as gcal from './gcal.js';
@@ -398,8 +398,21 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   function contextOf(call) {
     const user = db.get('SELECT * FROM users WHERE id = ?', call.userId);
     const userBook = db.get('SELECT * FROM userBooks WHERE id = ?', call.userBookId);
+    const book = db.book(userBook.bookId);
     const notes = db.all(`SELECT id, at, kind, text FROM notes WHERE userId = ? AND (userBookId = ? OR kind = 'life') ORDER BY at DESC LIMIT 30`, user.id, userBook.id).reverse();
-    return { user: userOut(user), userBook: userBookOut(userBook), book: db.book(userBook.bookId), notes, kind: call.kind, now: now(), callsFrom: callsFrom(db, user, now()), sarvam: sarvamFor(user) };
+    let meta = {};
+    try { meta = JSON.parse(call.meta || '{}'); } catch { meta = {}; }
+    const defaultSpace = ['session', 'reminder', 'promise'].includes(call.kind) ? 'reminder' : 'home';
+    const space = call.space || defaultSpace;
+    const bookSummary = book.summary || fallbackBookSummary(book);
+    const coveredSummary = userBook.coveredSummary || '';
+    const justRead = meta.bitText || '';
+    const userIntent = meta.intent || call.reason || '';
+    return {
+      user: userOut(user), userBook: userBookOut(userBook), book, notes,
+      kind: call.kind, space, bookSummary, coveredSummary, justRead, userIntent,
+      now: now(), callsFrom: callsFrom(db, user, now()), sarvam: sarvamFor(user),
+    };
   }
 
   const endedTurn = (userId, heard = null) => ({ heard, says: [], expects: 'none', ended: true, next: nextCallAt(db, userId, now()), resume: false });
@@ -699,14 +712,17 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     if (made.chapters.length > 3000 || made.chapters.reduce((sum, c) => sum + c.paras.length, 0) > 100_000) {
       throw new HttpError(400, 'This file is cut into too many tiny pieces to read as a book. Save it with whole paragraphs, then add it again.');
     }
-    const book = {
-      id: randomUUID(),
-      ...made,
-      chapters: made.chapters.map((c) => ({ image: null, ...c, ...fallbackEnrichment({ title: c.title, paras: c.paras, kind: made.kind }) })),
-    };
+    let chaptersWithMeta = made.chapters.map((c) => ({ image: null, ...c, ...fallbackEnrichment({ title: c.title, paras: c.paras, kind: made.kind }) }));
+    let summary = fallbackBookSummary({ title: made.title, author: made.author, kind: made.kind, chapters: chaptersWithMeta });
+    if (useGroq()) {
+      const overview = await generateBookOverview({ title: made.title, author: made.author, kind: made.kind, chapters: chaptersWithMeta, brain: groq });
+      summary = overview.summary || summary;
+      chaptersWithMeta = chaptersWithMeta.map((c, i) => ({ ...c, title: overview.chapterTitles[i] || c.title }));
+    }
+    const book = { id: randomUUID(), ...made, summary, chapters: chaptersWithMeta };
     if (!db.get('SELECT 1 FROM users WHERE id = ?', user.id)) throw signedOut();
     db.saveBook(book, { ownerId: user.id, todo: book.chapters.map((_, n) => n), at: now() });
-    return { bookId: book.id, title: book.title, chapters: book.chapters.map((c) => ({ title: c.title })), missing };
+    return { bookId: book.id, title: book.title, summary: book.summary, chapters: book.chapters.map((c) => ({ title: c.title })), missing };
   }
 
   function logError(err) {
@@ -996,6 +1012,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         bit, image, hook, frame, offerRescue: daysAway >= 2 && !isRescue,
         progress: progress(book, userBook), tryThis, askThis,
         bookTitle: book.title, author: book.author || '', bookKind: book.kind,
+        bookSummary: book.summary || '',
         totalChapters: book.chapters.length, chapters,
       };
     },
@@ -1029,6 +1046,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         const toEnd = to.chapter === rest.to.chapter && to.para === rest.to.para;
         if (!toEnd && to.chapter !== rest.chapter) throw new HttpError(409, 'You have moved in this book since. Reload to see where you are.');
         const read = toEnd ? rest.paras : rest.paras.slice(0, to.para - rest.from.para);
+        const readText = read.join('\n\n');
+        const readChTitle = chapters[rest.chapter]?.title || '';
         db.tx(() => {
           advance(userBook, to, read.reduce((sum, p) => sum + countWords(p), 0));
           bitWords = bitFinished(userBook);
@@ -1037,6 +1056,12 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
           db.run("UPDATE calls SET status = 'cancelled', endedAt = ? WHERE userId = ? AND status = 'ringing' AND kind IN ('session', 'reminder')", now(), user.id);
         });
         newlyUnlocked = evaluateAchievements(db, user.id, { tz: user.tz, now }).newlyUnlocked;
+        // Maintain rolling summary of all bits covered so far in the background so Riya remembers earlier context.
+        if (readText) {
+          updateCoveredSummary({ existing: userBook.coveredSummary || '', bitText: readText, chapterTitle: readChTitle, brain: useGroq() ? groq : null })
+            .then((sum) => { if (!closed && sum) db.run('UPDATE userBooks SET coveredSummary = ? WHERE id = ?', sum, id); })
+            .catch(() => {});
+        }
       }
       const chapter = chapters[to.para ? to.chapter : Math.max(chapters.findLastIndex((c, n) => n < to.chapter && c.paras.length), 0)];
       const endsChapter = to.para === 0 || to.para === chapters[to.chapter].paras.length;
@@ -1201,7 +1226,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     },
 
     async 'POST /api/calls/now'({ req, user }) {
-      const { userBookId, reason: customReason = '' } = await readJson(req);
+      const { userBookId, reason: customReason = '', space: rawSpace = 'home', bitText = '', intent = '' } = await readJson(req);
       need(typeof userBookId === 'string', 'Pick a book first.');
       const userBook = ownUserBook(user, userBookId);
       if (!nextBit(db.book(userBook.bookId), userBook, userBook.bitWords)) throw new HttpError(409, 'You have finished this book. Pick a chapter to read again first.');
@@ -1211,14 +1236,18 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       if (db.get('SELECT count(*) AS n FROM calls WHERE userId = ? AND rungAt >= ?', user.id, today).n >= 12) {
         throw new HttpError(429, 'That is 12 calls today. We can talk again tomorrow, and reading still works.');
       }
+      const allowedSpaces = ['home', 'reading', 'feedback', 'callback', 'reminder'];
+      const space = allowedSpaces.includes(rawSpace) ? rawSpace : 'home';
       const id = randomUUID();
-      const reason = typeof customReason === 'string' && customReason.trim() ? customReason.trim().slice(0, 120) : 'Quick call with Riya';
+      const defaultReasons = { feedback: 'Chapter discussion after reading', reading: 'Help while reading this bit', callback: 'Calling Riya back after missed call', reminder: 'Scheduled reading reminder', home: 'Quick call with Riya' };
+      const reason = typeof customReason === 'string' && customReason.trim() ? customReason.trim().slice(0, 120) : defaultReasons[space];
+      const meta = JSON.stringify({ bitText: String(bitText ?? '').slice(0, 1800), intent: String(intent ?? '').slice(0, 400) });
       db.tx(() => {
         // One call at a time: a call left open in another tab, or one ringing now, gives way to this one.
         for (const other of db.all("SELECT id, status FROM calls WHERE userId = ? AND status IN ('ringing', 'active')", user.id)) {
           endCall(db, other.id, now(), { status: other.status === 'active' ? 'ended' : 'cancelled' });
         }
-        db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, rungAt, reason) VALUES (?, ?, ?, 'now', 'ringing', ?, ?, ?)", id, user.id, userBook.id, now(), now(), reason);
+        db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, rungAt, reason, space, meta) VALUES (?, ?, ?, 'now', 'ringing', ?, ?, ?, ?, ?)", id, user.id, userBook.id, now(), now(), reason, space, meta);
       });
       return { call: callOut(ownCall(user, id)) };
     },

@@ -62,6 +62,48 @@ export const LINES = {
       "Here I am, it's Riya from Adhoori! I have {title} open. Got 3 minutes?",
     ],
   },
+  greet_feedback: {
+    hinglish: [
+      'Hi, रिया बोल रही हूँ! अभी तुमने {chapter} पढ़ा। बताओ, कैसा लगा या क्या याद रह गया?',
+      'वाह, {chapter} पूरा कर लिया! चलो इस पर बात करते हैं — सबसे interesting बात क्या लगी?',
+    ],
+    'hi-IN': [
+      'हैलो, रिया बोल रही हूँ! अभी तुमने {chapter} पढ़ा। बताओ, कैसा लगा या कौन सी बात याद रही?',
+      'वाह, {chapter} पूरा हो गया! चलो इस पर बात करते हैं — सबसे दिलचस्प क्या लगा?',
+    ],
+    'en-IN': [
+      "Hey, it's Riya! You just finished reading {chapter}. What stood out to you or felt surprising?",
+      "Nice, you just read {chapter}! Let's unpack it together — what part stayed with you?",
+    ],
+  },
+  greet_reading: {
+    hinglish: [
+      'Hi, रिया हूँ! तुम अभी {chapter} पर हो। कोई line समझ नहीं आई या साथ में आगे पढ़ें?',
+      'मैं रिया, {chapter} खुला देख रही हूँ। बताओ, किस हिस्से पर बात करनी है?',
+    ],
+    'hi-IN': [
+      'हैलो, रिया हूँ! तुम अभी {chapter} पर हो। कोई बात समझनी है या साथ में आगे पढ़ें?',
+      'मैं रिया, {chapter} खुला हुआ है। बताओ, किस हिस्से पर बात करनी है?',
+    ],
+    'en-IN': [
+      "Hey, Riya here! I see you have {chapter} open. Want me to explain a part or read it aloud?",
+      "It's Riya! We're right inside {chapter}. What part should we look at together?",
+    ],
+  },
+  greet_callback: {
+    hinglish: [
+      'Hi, रिया बोल रही हूँ! अच्छा किया जो वापस call किया। {title} में जहाँ रुके थे, वहीं से शुरू करें?',
+      'थैंक्यू वापस call करने के लिए, मैं रिया! चलो {title} को आगे बढ़ाते हैं। तैयार हो?',
+    ],
+    'hi-IN': [
+      'हैलो, रिया बोल रही हूँ! अच्छा किया जो वापस कॉल किया। {title} में जहाँ रुके थे, वहीं से शुरू करें?',
+      'धन्यवाद वापस कॉल करने के लिए, मैं रिया! चलो {title} को आगे बढ़ाते हैं। तैयार हो?',
+    ],
+    'en-IN': [
+      "Hey, thanks for calling Riya back! Ready to jump back into {title} right where we left off?",
+      "So glad you called back! I saved your spot in {title}. Want to pick it up?",
+    ],
+  },
   greet_simple: {
     hinglish: ['Book के लिए अभी 3 minute हैं? बस हाँ या ना बोल दो।'],
     'hi-IN': ['किताब के लिए अभी तीन मिनट हैं? बस हाँ या ना बोल दो।'],

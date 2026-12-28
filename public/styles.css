@@ -398,19 +398,65 @@ h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
 @media (min-width: 768px) { .dictate-pill { bottom: 28px; } }
 @media (prefers-reduced-motion: reduce) { .dictate-mic.recording, .dictate-spin { animation: none; } }
 
-/* ---- holistic reader toolbar, chapter list & drawer ---- */
-.reader-bar {
+/* ---- inside-a-book banner, always-visible top chapter strip & drawer ---- */
+.book-banner {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 8px 14px; margin-bottom: 16px; padding: 8px 14px; border-radius: var(--r-lg);
+  gap: 10px 16px; margin-bottom: 10px; padding: 10px 14px; border-radius: var(--r-lg);
+  border-left: 4px solid var(--accent);
 }
-.reader-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.reader-back { min-height: 40px; padding: 6px 12px; }
-.reader-meta { display: flex; flex-direction: column; min-width: 0; }
-.reader-book { font-size: 0.95rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 44vw; }
+.book-banner-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 280px; }
+.book-banner-cover { flex: none; width: 38px; height: 52px; border-radius: 6px; overflow: hidden; box-shadow: var(--e1); background: var(--field); }
+.book-banner-cover .cover-art { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; font-size: 0.45rem; padding: 2px; line-height: 1.1; }
+.book-banner-eyebrow { font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-text); margin: 0; }
+.book-banner-prog-row { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+.book-banner-progress { width: 72px; height: 6px; border-radius: var(--r-pill); overflow: hidden; accent-color: var(--accent); }
+.reader-back { min-height: 38px; padding: 6px 10px; }
+.reader-meta { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.reader-book { font-size: 1rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 52vw; }
 .reader-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.reader-tools .btn { min-height: 38px; padding: 6px 12px; font-size: 0.875rem; }
+.reader-tools .btn { min-height: 36px; padding: 6px 11px; font-size: 0.85rem; }
 .font-ctrl { display: inline-flex; border: 1px solid var(--edge); border-radius: var(--r-pill); overflow: hidden; }
-.font-ctrl .btn { border: 0; border-radius: 0; padding: 4px 10px; min-height: 36px; }
+.font-ctrl .btn { border: 0; border-radius: 0; padding: 4px 10px; min-height: 34px; }
+
+.chapter-strip {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 16px; padding: 8px 10px; border-radius: var(--r-lg);
+}
+.ch-jump-select {
+  flex: 0 0 auto; max-width: 195px; min-height: 36px; padding: 4px 28px 4px 10px;
+  border-radius: var(--r-pill); border: 1px solid var(--edge);
+  background: var(--field); color: var(--fg); font-size: 0.82rem; font-weight: 600;
+  cursor: pointer; text-overflow: ellipsis;
+}
+.chapter-strip-list {
+  display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px;
+  scroll-snap-type: x proximity;
+}
+.ch-pill {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+  max-width: 220px; padding: 6px 11px 6px 7px; border-radius: var(--r-pill);
+  border: 1px solid var(--edge); background: var(--field); color: var(--fg);
+  font-size: 0.8rem; cursor: pointer; white-space: nowrap; scroll-snap-align: center;
+  transition: background var(--t), border-color var(--t);
+}
+.ch-pill:hover { background: var(--glass-hover); border-color: var(--accent); }
+.ch-pill.is-current {
+  background: var(--accent-soft); border-color: var(--accent); color: var(--fg); font-weight: 700;
+}
+.ch-pill.is-done { opacity: 0.82; }
+.ch-pill-num {
+  flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--line); color: var(--fg); font-size: 0.7rem; font-weight: 700;
+}
+.ch-pill.is-current .ch-pill-num { background: var(--accent); color: var(--on-accent); }
+.ch-pill.is-done .ch-pill-num { background: var(--fg); color: var(--bg); }
+.ch-pill-title { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 640px) {
+  .book-banner-cover { display: none; }
+  .ch-jump-select { max-width: 140px; }
+  .reader-book { max-width: 58vw; }
+}
 
 .ch-progress-row { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
 .ch-title-sm { font-weight: 600; line-height: 1.3; margin-top: 2px; }

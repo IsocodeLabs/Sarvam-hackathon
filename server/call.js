@@ -1,6 +1,7 @@
 import { chunkForSpeech, countWords, lastRead, nextBit } from './books.js';
 import { CALL_WINDOW, PLANS, clampToWindow, inWindow, isOnlyTime, localParts, parseWhen, toUtc } from './planner.js';
 import { LINES, isRomanHindi, nextPages, persona, reasonLabel, sayWhen } from './lines.js';
+import { CALL_SPACE_PROMPTS, callPersonaPrompt } from './prompts.js';
 
 const MAX_TURNS = 40;
 const MAX_LINE = 45;
@@ -694,11 +695,26 @@ function tidy(raw) {
   return wholeSentences(sentencesOf(clean).filter((s) => !/\?["'”’)\]]*$/.test(s)).join(' '), MAX_LINE);
 }
 
+function systemFor(c) {
+  if (!c.space && !c.bookSummary && !c.coveredSummary && !c.justRead) return persona(c.lang);
+  return callPersonaPrompt(c.lang, c.space || 'home', {
+    bookSummary: c.bookSummary,
+    coveredSummary: c.coveredSummary,
+    justRead: c.justRead,
+    userIntent: c.userIntent,
+  });
+}
+
 async function think(c, task, parts) {
-  const tagged = Object.entries(parts).filter(([, text]) => text)
-    .map(([tag, text]) => `<${tag}>\n${text.replace(/[<>]/g, ' ')}\n</${tag}>`).join('\n');
+  const enrichedParts = {
+    ...parts,
+    ...(c.bookSummary && !parts.book_summary ? { book_summary: c.bookSummary } : {}),
+    ...(c.coveredSummary && !parts.covered_so_far ? { covered_so_far: c.coveredSummary } : {}),
+  };
+  const tagged = Object.entries(enrichedParts).filter(([, text]) => text)
+    .map(([tag, text]) => `<${tag}>\n${String(text).replace(/[<>]/g, ' ')}\n</${tag}>`).join('\n');
   try {
-    return tidy(await c.sarvam.chat({ system: persona(c.lang), messages: [{ role: 'user', content: `${task}\n\n${tagged}` }], maxTokens: 220, timeoutMs: timeLeft(c, LINES_BY) }));
+    return tidy(await c.sarvam.chat({ system: systemFor(c), messages: [{ role: 'user', content: `${task}\n\n${tagged}` }], maxTokens: 220, timeoutMs: timeLeft(c, LINES_BY) }));
   } catch {
     return '';
   }
@@ -1434,7 +1450,27 @@ export async function startCall(ctx) {
     tried: null, offerAt: null, skipTo: null, outcome: null, heardSome: false, wasReading: false, bookDone: false, last: '',
   });
   if (!bitNow(c)) nothingLeft(c);
-  else ask(c, 'greet', `greet_${ctx.kind}`, { title: titled(ctx.book.title) });
+  else if (ctx.space === 'feedback') {
+    const chTitle = titled(chapterAt(c, at)?.title || ctx.book.title);
+    const spacePrompt = CALL_SPACE_PROMPTS.feedback.openingTask;
+    c.state.step = 'reflect';
+    c.state.asks.reflect = 1;
+    // Jump directly into discussing the bit just finished — never ask "free for 3 minutes?".
+    if (ctx.justRead) {
+      phrase(c, `${spacePrompt} Speak warmly and end with one natural invitation for their reaction (make a friendly welcoming statement).`,
+        { chapter: chTitle, just_read: ctx.justRead.slice(0, 1200), user_note: ctx.userIntent || '' },
+        { key: 'greet_feedback', vars: { chapter: chTitle } });
+    } else {
+      ask(c, 'reflect', 'greet_feedback', { chapter: chTitle });
+    }
+  } else if (ctx.space === 'reading') {
+    const chTitle = titled(chapterAt(c, at)?.title || ctx.book.title);
+    ask(c, 'greet', 'greet_reading', { chapter: chTitle });
+  } else if (ctx.space === 'callback') {
+    ask(c, 'greet', 'greet_callback', { title: titled(ctx.book.title) });
+  } else {
+    ask(c, 'greet', `greet_${ctx.kind}`, { title: titled(ctx.book.title) });
+  }
   return turn(c);
 }
 

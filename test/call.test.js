@@ -25,7 +25,7 @@ function makeBook(kind, chapters = 3, parasEach = 6) {
   };
 }
 
-function phone({ kind = 'session', plan = 'plus', book = makeBook('nonfiction'), at = { chapter: 1, para: 0 }, lang = 'hinglish', now = SIX_PM, reasonText = 'office ke baad apna time', reasonSpoken = 'office के बाद अपना time', reasonKind = 'other', lastReadAt = SIX_PM - 86_400_000, callsFrom, notes = [], fail = () => false } = {}) {
+function phone({ kind = 'session', plan = 'plus', book = makeBook('nonfiction'), at = { chapter: 1, para: 0 }, lang = 'hinglish', now = SIX_PM, reasonText = 'office ke baad apna time', reasonSpoken = 'office के बाद अपना time', reasonKind = 'other', lastReadAt = SIX_PM - 86_400_000, callsFrom, notes = [], fail = () => false, space, bookSummary, coveredSummary, justRead, userIntent } = {}) {
   const calls = [];
   const next = { intent: 'yes', sure: 0.9, distress: 0.02, json: { english: 'none', chapter: null }, chat: 'ये model की line है। और सुनाऊँ क्या?' };
   const model = (name, reply) => async (args) => {
@@ -39,6 +39,7 @@ function phone({ kind = 'session', plan = 'plus', book = makeBook('nonfiction'),
     calls, next, state: null, turns: [], effects: [],
     ctx: {
       user: { id: 'u', tz: TZ, lang, plan }, book, notes, kind, now, callsFrom,
+      space, bookSummary, coveredSummary, justRead, userIntent,
       userBook: { id: 'ub', bookId: book.id, reasonKind, reasonText, reasonSpoken, lastReadAt, ...at, bitWords: 300, finishedStreak: 0 },
       sarvam: {
         decide: model('decide', ({ questions }) => {
@@ -1730,4 +1731,30 @@ test('what the real model gets wrong about short replies, the clear words put ri
   const left = await me.hear('कुछ नहीं, रहने दो', 'skip', { sure: 0.71 });
   assert.ok(has(left, 'when_accept'));
   assert.deepEqual(me.effects.filter((e) => ['position', 'book'].includes(e.type)), []);
+});
+
+test('space-aware calls jump straight into context without asking for 3 minutes', async () => {
+  const fb = phone({
+    space: 'feedback',
+    bookSummary: 'A detective investigates a moorland mystery.',
+    coveredSummary: 'Mortimer visited Baker Street about a walking stick.',
+    justRead: 'They found a strange note left outside the door.',
+    userIntent: 'Loved the suspense!',
+  });
+  const fbTurn = await fb.start();
+  assert.equal(fb.state.step, 'reflect');
+  assert.doesNotMatch(spoken(fbTurn), /3 minute|three minute|तीन मिनट/i);
+  const sys = fb.calls.find((c) => c.name === 'chat')?.args.system || '';
+  assert.match(sys, /Post-bit feedback/i);
+  assert.match(sys, /moorland mystery/i);
+  assert.match(sys, /walking stick/i);
+  assert.match(sys, /Loved the suspense!/i);
+
+  const rd = phone({ space: 'reading' });
+  const rdTurn = await rd.start();
+  assert.ok(has(rdTurn, 'greet_reading', 'hinglish'));
+
+  const cb = phone({ space: 'callback' });
+  const cbTurn = await cb.start();
+  assert.ok(has(cbTurn, 'greet_callback', 'hinglish'));
 });

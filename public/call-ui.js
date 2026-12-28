@@ -39,8 +39,8 @@ export function initCalls(options) {
   poll();
 }
 
-export function startCallNow(userBookId, reason = '') {
-  if (mode === 'idle') talk(null, userBookId, reason);
+export function startCallNow(userBookId, opts = {}) {
+  if (mode === 'idle') talk(null, userBookId, opts);
 }
 
 // ---- small helpers ----
@@ -247,7 +247,12 @@ async function decline(again) {
 // ---- the call ----
 
 /** One whole call, from "Connecting" to the summary. `call` is null when the reader starts it themselves. */
-function talk(call, userBookId, callReason = '') {
+function talk(call, userBookId, callOpts = {}) {
+  const opts = typeof callOpts === 'string' ? { reason: callOpts } : (callOpts || {});
+  const callReason = opts.reason || '';
+  const callSpace = opts.space || 'home';
+  const callBitText = opts.bitText || '';
+  const callIntent = opts.intent || '';
   mode = 'call';
   pollNo++; // a ring check still on its way is about this call
   let turnNo = Math.floor(Math.random() * 9000); // two pages in one call must not count alike
@@ -583,7 +588,9 @@ function talk(call, userBookId, callReason = '') {
     let turn;
     try {
       if (!call) {
-        call = (await api('/api/calls/now', { userBookId, reason: callReason })).call;
+        call = (await api('/api/calls/now', {
+          userBookId, reason: callReason, space: callSpace, bitText: callBitText, intent: callIntent,
+        })).call;
         if (over) return hangup();
         introduce();
       }

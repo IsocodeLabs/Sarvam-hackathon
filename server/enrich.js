@@ -1,6 +1,7 @@
 import { countWords } from './books.js';
 import * as groq from './groq.js';
 import * as sarvam from './sarvam.js';
+import { BOOK_META_SYSTEM, COVERED_SUMMARY_SYSTEM } from './prompts.js';
 
 const activeBrain = (brain) => brain ?? (groq.hasKey() ? groq : sarvam);
 
@@ -85,5 +86,74 @@ export async function pickChapter(book, reasonText, brain) {
   } catch (err) {
     if (err.code === 'timeout') throw err;
     return null;
+  }
+}
+
+const GENERIC_TITLE = /^(?:part \d+ of \d+|before the first chapter|chapter \d+|my book|untitled)$/i;
+
+export function fallbackBookSummary(book) {
+  const names = (book.chapters ?? []).slice(0, 8).map((c) => c.title).filter(Boolean).join(', ');
+  const first = book.chapters?.[0]?.summary || book.chapters?.[0]?.hook || '';
+  return `${book.title}${book.author ? ` by ${book.author}` : ''} (${book.kind}). ${first}${names ? ` Covers: ${names}.` : ''}`.trim().slice(0, 500);
+}
+
+// Generates an overall book summary and ballpark chapter names for generic/untitled chapters at import time.
+export async function generateBookOverview({ title, author, kind, chapters, brain }) {
+  const fallbackTitles = chapters.map((c) => c.title);
+  const fallbackSummary = fallbackBookSummary({ title, author, kind, chapters });
+  const ai = brain ?? (groq.hasKey() ? groq : null);
+  if (!ai || !chapters.length) return { summary: fallbackSummary, chapterTitles: fallbackTitles };
+  const sample = chapters.slice(0, 40).map((c, i) => {
+    const excerpt = (c.paras ?? []).slice(0, 2).join(' ').replace(/\s+/g, ' ').replace(/[<>]/g, ' ').slice(0, 260);
+    return `[${i}] Current title: "${String(c.title).replace(/[<>]/g, ' ')}" | Excerpt: ${excerpt}`;
+  }).join('\n');
+  try {
+    const out = await ai.chatJson({
+      system: BOOK_META_SYSTEM,
+      user: `<book_title>${String(title).replace(/[<>]/g, ' ')}</book_title>\n<author>${String(author || '').replace(/[<>]/g, ' ')}</author>\n<kind>${kind}</kind>\n<book_chapters>\n${sample}\n</book_chapters>`,
+      name: 'book_overview',
+      chain: 'heavy',
+      maxTokens: 550,
+      timeoutMs: 12_000,
+      schema: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          chapterTitles: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['summary', 'chapterTitles'],
+        additionalProperties: false,
+      },
+    });
+    const summary = typeof out?.summary === 'string' && out.summary.trim() ? out.summary.trim().slice(0, 600) : fallbackSummary;
+    const chapterTitles = chapters.map((c, i) => {
+      const candidate = typeof out?.chapterTitles?.[i] === 'string' ? out.chapterTitles[i].replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      // Preserve real author titles; fill in generic/missing ones with Groq's ballpark descriptive names.
+      return (!GENERIC_TITLE.test(c.title) && c.title !== title) ? c.title : (candidate || c.title);
+    });
+    return { summary, chapterTitles };
+  } catch {
+    return { summary: fallbackSummary, chapterTitles: fallbackTitles };
+  }
+}
+
+// Maintains a rolling summary of all bits covered so far so Riya remembers earlier parts of the book.
+export async function updateCoveredSummary({ existing = '', bitText = '', chapterTitle = '', brain }) {
+  const cleanBit = String(bitText ?? '').replace(/\s+/g, ' ').replace(/[<>]/g, ' ').trim();
+  if (!cleanBit) return existing || '';
+  const fallback = [existing, `${chapterTitle ? `[${chapterTitle}] ` : ''}${cleanBit.slice(0, 180)}…`].filter(Boolean).join(' ').slice(-1100);
+  const ai = brain ?? (groq.hasKey() ? groq : null);
+  if (!ai) return fallback;
+  try {
+    const out = await ai.chat({
+      system: COVERED_SUMMARY_SYSTEM,
+      messages: [{ role: 'user', content: `<existing_summary>${String(existing || 'None yet.').replace(/[<>]/g, ' ').slice(0, 1200)}</existing_summary>\n<chapter>${String(chapterTitle).replace(/[<>]/g, ' ')}</chapter>\n<newly_read_bit>${cleanBit.slice(0, 1600)}</newly_read_bit>` }],
+      maxTokens: 220,
+      timeoutMs: 8000,
+      chain: 'heavy',
+    });
+    return out?.trim().slice(0, 1200) || fallback;
+  } catch {
+    return fallback;
   }
 }

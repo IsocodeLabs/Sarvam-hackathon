@@ -349,7 +349,7 @@ function missedBanner() {
       h('strong', null, `Missed call from Riya — ${missed.bookTitle}. `),
       `${missed.reason} (${when(missed.at)}).`),
     h('div', { class: 'row-actions' },
-      !voiceOff() && button('Call Riya back', { class: 'btn primary', onclick: () => { dismiss(); callNow(missed.userBookId); } }),
+      !voiceOff() && button('Call Riya back', { class: 'btn primary', onclick: () => { dismiss(); callNow(missed.userBookId, { space: 'callback', reason: 'Calling Riya back after missed call' }); } }),
       button('Dismiss', { class: 'btn quiet', onclick: () => dismiss() })));
 }
 
@@ -367,7 +367,7 @@ async function pickBook() {
         h('p', { class: 'riya-line' }, active
           ? `Riya saved your spot in ${active.title}. Ready for 3 minutes?`
           : 'Pick a book you paused — or start a brand-new one. Riya calls, recaps, and reads with you.')),
-      active && !voiceOff() && button('Call Riya now', { class: 'btn primary', onclick: () => callNow(active.id) }, icon('phone'))),
+      active && !voiceOff() && button('Call Riya now', { class: 'btn primary', onclick: () => callNow(active.id, { space: 'home', reason: 'Quick call from Home' }) }, icon('phone'))),
     h('h1', { tabindex: '-1' }, 'Books you start, ', h('u', null, 'actually finished.')),
     h('p', { class: 'lead' }, 'Start fresh or pick up where you stopped. Read or listen 3 minutes at a time with Riya.'),
     h('div', { class: 'shelf' },
@@ -827,18 +827,49 @@ async function read() {
   const prevCh = bit.chapter > 0 ? chapters[bit.chapter - 1] : null;
   const nextCh = bit.chapter + 1 < chapters.length ? chapters[bit.chapter + 1] : null;
 
-  const readerBar = h('div', { class: 'reader-bar glass' },
-    h('div', { class: 'reader-crumb' },
+  const readerBar = h('div', { class: 'book-banner glass' },
+    h('div', { class: 'book-banner-main' },
       link('Books', '#/books', 'btn quiet reader-back', icon('back')),
+      h('div', { class: 'book-banner-cover' }, cover(book)),
       h('div', { class: 'reader-meta' },
-        h('strong', { class: 'reader-book' }, book.title),
-        h('span', { class: 'meta' }, `Ch. ${bit.chapter + 1} of ${totalChapters} · ${percentRead(progress.percent)}`))),
+        h('p', { class: 'label book-banner-eyebrow' }, `Inside book${book.author ? ` · ${book.author}` : ''}`),
+        h('strong', { class: 'reader-book', lang: book.language }, book.title),
+        h('div', { class: 'book-banner-prog-row' },
+          h('progress', { class: 'book-banner-progress', max: 100, value: Math.round(progress.percent), 'aria-label': 'Book progress' }),
+          h('span', { class: 'meta' }, `Ch. ${bit.chapter + 1} of ${totalChapters} · ${percentRead(progress.percent)}`)))),
     h('div', { class: 'reader-tools' },
-      button(`Chapters (${totalChapters})`, { class: 'btn toc-trigger', onclick: openTocModal }),
+      button(`All chapters (${totalChapters})`, { class: 'btn toc-trigger', onclick: openTocModal }),
       h('div', { class: 'font-ctrl', role: 'group', 'aria-label': 'Text size' },
         button('A−', { class: 'btn quiet', title: 'Smaller text', onclick: () => setFont(-2) }),
         button('A+', { class: 'btn quiet', title: 'Larger text', onclick: () => setFont(2) })),
       button('Settings', { class: 'btn quiet', onclick: () => openBookSettings(book) })));
+
+  const jumpSelect = h('select', {
+    class: 'ch-jump-select',
+    'aria-label': 'Jump to chapter',
+    onchange: () => jumpToChapter(Number(jumpSelect.value)),
+  }, chapters.map((ch) => h('option', { value: String(ch.index), selected: ch.index === bit.chapter },
+    `${ch.status === 'done' ? '✓ ' : ''}${ch.index + 1}. ${ch.title}`)));
+
+  const stripScroll = h('div', { class: 'chapter-strip-list', role: 'tablist', 'aria-label': 'Book chapters' },
+    chapters.map((ch) => h('button', {
+      type: 'button',
+      role: 'tab',
+      'aria-selected': ch.status === 'current' ? 'true' : 'false',
+      class: `ch-pill is-${ch.status}`,
+      title: `${ch.index + 1}. ${ch.title} (${ch.minutes}m)`,
+      onclick: () => jumpToChapter(ch.index),
+    },
+    h('span', { class: 'ch-pill-num num' }, ch.status === 'done' ? '✓' : String(ch.index + 1)),
+    h('span', { class: 'ch-pill-title', lang: book.language }, ch.title))));
+
+  const chapterStrip = chapters.length > 0 && h('nav', { class: 'chapter-strip glass', 'aria-label': 'Chapter navigation' },
+    jumpSelect,
+    stripScroll);
+
+  requestAnimationFrame(() => {
+    stripScroll.querySelector('.ch-pill.is-current')?.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'center' });
+  });
 
   const chapterNav = h('div', { class: 'chapter-nav' },
     prevCh
@@ -860,6 +891,7 @@ async function read() {
       })),
     rescueBar,
     readerBar,
+    chapterStrip,
     h('div', { class: 'read' },
       h('aside', { class: 'side' },
         h('section', { class: 'chapter panel glass' },
@@ -874,7 +906,13 @@ async function read() {
             ? h('p', { class: 'hook' }, 'Riya is glad to see you back. You stopped right here—ready to dive in?')
             : hook && h('p', { class: 'hook' }, hook),
           !voiceOff()
-            ? h('div', { class: 'actions' }, listen.button, button('Call Riya', { onclick: () => callNow(book.id) }, icon('phone')))
+            ? h('div', { class: 'actions' }, listen.button, button('Call Riya', {
+              onclick: () => callNow(book.id, {
+                space: 'reading',
+                bitText: bit.paras.join('\n').slice(0, 1400),
+                reason: `Help while reading ${bit.chapterTitle}`,
+              }),
+            }, icon('phone')))
             : h('p', { class: 'hint' }, voiceOff()),
           listen.status),
         chapters.length > 0 && h('section', { class: 'toc-panel panel glass' },
@@ -987,7 +1025,15 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
           (next.frame?.cliffhanger || (next.bit.chapter !== bit.chapter && next.hook)) && h('p', { class: 'soft' }, next.frame?.cliffhanger || next.hook),
         ],
         onward,
-        !voiceOff() && button('Call Riya about this chapter', { class: 'btn wide', onclick: () => callNow(book.id, `Chapter discussion: ${bit.chapterTitle}`) }, icon('phone')),
+        !voiceOff() && button('Call Riya about this chapter', {
+          class: 'btn wide',
+          onclick: () => callNow(book.id, {
+            space: 'feedback',
+            bitText: bit.paras.join('\n').slice(0, 1400),
+            intent: answer.value.trim(),
+            reason: `Chapter discussion: ${bit.chapterTitle}`,
+          }),
+        }, icon('phone')),
         button('Not done yet, go back', {
           class: 'btn quiet wide',
           onclick: ({ currentTarget }) => act(currentTarget, async () => {
@@ -1275,7 +1321,7 @@ async function calls() {
             ' ', c.bookTitle),
           h('p', { class: 'soft' }, c.reason),
           h('p', { class: 'meta' }, `${c.chapterTitle} · ${when(c.endedAt || c.rungAt || c.dueAt)}${c.led ? ' · Led to reading' : ''}`)),
-        !voiceOff() && c.status === 'missed' && button('Call back', { class: 'btn', onclick: () => callNow(c.userBookId) })))));
+        !voiceOff() && c.status === 'missed' && button('Call back', { class: 'btn', onclick: () => callNow(c.userBookId, { space: 'callback', reason: 'Calling Riya back after missed call' }) })))));
 
   const gcalStatus = await api('/integrations/google/status').catch(() => ({ configured: false, connected: false, email: '' }));
   const gcalSection = h('section', { class: 'panel glass gcal-card' },
@@ -1307,7 +1353,7 @@ async function calls() {
       nextLine,
       voiceOff() && h('p', { class: 'soft' }, voiceOff()),
       !voiceOff() && (book?.status === 'reading'
-        ? button('Call Riya now', { class: 'btn primary wide', onclick: () => callNow(book.id) }, icon('phone'))
+        ? button('Call Riya now', { class: 'btn primary wide', onclick: () => callNow(book.id, { space: 'home', reason: 'Quick call from Calls' }) }, icon('phone'))
         : link('Pick a book', '#/books', 'btn primary wide')),
       bell),
     setting('Shall Riya call you?', plans),
@@ -1478,9 +1524,9 @@ new MutationObserver(() => {
   if ($('call-root').querySelector('dialog[open]')) player.pause();
 }).observe($('call-root'), { subtree: true, childList: true, attributeFilter: ['open'] });
 
-function callNow(userBookId, reason = '') {
+function callNow(userBookId, opts = {}) {
   stopListening();
-  if (callUi?.startCallNow) callUi.startCallNow(userBookId, reason);
+  if (callUi?.startCallNow) callUi.startCallNow(userBookId, opts);
   else toast('Calls did not load. Reload the page to try again.', 'Reload', () => location.reload());
 }
 
