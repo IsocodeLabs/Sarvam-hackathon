@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, coverOf, lastRead, nextBit, progress, textToChapters, toParas } from '../server/books.js';
+import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, coverOf, ensureChapters, lastRead, nextBit, progress, textToChapters, toParas } from '../server/books.js';
 
 const run = (n, word = 'word') => Array(n).fill(word).join(' ');
 const sentence = (n, word) => `${run(n, word)}.`;
@@ -242,4 +242,20 @@ test('chunkForSpeech keeps whole paragraphs under the limit', () => {
   assert.equal(chunks.map((c) => c.text).join('\n\n'), paras.join('\n\n'));
   assert.equal(chunkForSpeech(['x'.repeat(699), 'y'.repeat(699)]).length, 1, 'exactly 1400');
   assert.deepEqual(chunkForSpeech([]), []);
+});
+
+test('ensureChapters splits long single-chapter uploads on structured headings without losing paragraphs', () => {
+  const paras = [
+    'Intro overview paragraph. '.repeat(8).trim(),
+    ...Array.from({ length: 12 }, () => 'General intro sentence here. '.repeat(12).trim()),
+    'MODULE 1: Combustion basics',
+    ...Array.from({ length: 12 }, () => 'Combustion explanation sentence. '.repeat(12).trim()),
+    'MODULE 2: Fuels and properties',
+    ...Array.from({ length: 12 }, () => 'Fuel properties sentence. '.repeat(12).trim()),
+  ];
+  const split = ensureChapters([{ title: 'Uploaded File', paras }], 'Uploaded File');
+  assert.ok(split.length >= 3);
+  assert.equal(split.flatMap((c) => c.paras).length, paras.length);
+  assert.ok(split.some((c) => /MODULE 1/i.test(c.title)));
+  assert.ok(split.some((c) => /MODULE 2/i.test(c.title)));
 });

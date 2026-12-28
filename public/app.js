@@ -81,7 +81,7 @@ async function api(path, { method = 'GET', body, keepalive } = {}) {
   }
   let res;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body, keepalive });
+    res = await fetch(`/api${path}`, { method, headers, body, keepalive, cache: 'no-store' });
   } catch {
     throw new Error(navigator.onLine
       ? 'I could not reach the server. Wait a moment, then try again.'
@@ -735,6 +735,7 @@ async function read() {
   const {
     bit, finished, image, hook, frame = {}, offerRescue = false, progress,
     chapters = [], totalChapters = chapters.length || 1,
+    bitIndex = 1, chapterBitCount = 1, prevBitFrom = null,
   } = await api(`/userbooks/${book.id}/bit${isRescue ? '?rescue=1' : ''}`);
   if (finished) return finishedBook(book);
 
@@ -752,10 +753,22 @@ async function read() {
     localStorage.setItem('readSize', String(fontSize));
   };
 
-  const jumpToChapter = async (chIdx) => {
+  const jumpToChapter = async (chIdx, forceRestart = false) => {
     if (chIdx < 0 || chIdx >= chapters.length) return;
+    if (chIdx === bit.chapter && !forceRestart) {
+      scrollTo({ top: 0, behavior: 'smooth' });
+      return toast(`Already in Ch. ${chIdx + 1} (Bit ${bitIndex} of ${chapterBitCount}).`);
+    }
     stopListening();
     await api(`/userbooks/${book.id}`, { method: 'PATCH', body: { chapter: chIdx, para: 0 } });
+    await load();
+    go('read');
+  };
+
+  const jumpToPosition = async (pos) => {
+    if (!pos) return;
+    stopListening();
+    await api(`/userbooks/${book.id}`, { method: 'PATCH', body: pos });
     await load();
     go('read');
   };
@@ -945,13 +958,15 @@ async function read() {
           buildTocList(jumpToChapter))),
       h('article', { class: 'sheet' },
         h('header', { class: 'sheet-head' },
-          h('p', { class: 'label' }, `${chapterLabel(book, bit)} · ${isRescue ? '1-min rescue bit' : bitTime(bit)}`),
+          h('p', { class: 'label' }, `${chapterLabel(book, bit)} · Bit ${bitIndex} of ${chapterBitCount} · ${isRescue ? '1-min rescue bit' : bitTime(bit)}`),
           heading(bit.chapterTitle, book.language),
           h('p', { class: 'meta' }, 'Tap any paragraph to ask Riya (no spoilers) · Every word is the author’s original text')),
         bridgeCard,
         text,
         cliffCard,
-        done,
+        h('div', { class: 'bit-nav-row' },
+          prevBitFrom && button('← Prev bit', { class: 'btn', onclick: () => jumpToPosition(prevBitFrom) }),
+          done),
         chapterNav),
       nextCallRow()),
   ];
@@ -1043,8 +1058,9 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
       h('div', { class: 'log-head' }, riyaAvatar('cheering', 'sm'), h('div', null, heading(title), h('p', { class: 'lead' }, lead))),
       h('div', { class: 'after-next' },
         !endsBook && next?.bit && [
-          h('p', { class: 'label' }, 'What comes next'),
+          h('p', { class: 'label' }, `What comes next · Bit ${next.bitIndex || ''}${next.chapterBitCount ? ` of ${next.chapterBitCount}` : ''}`),
           h('p', { class: 'choice-title', lang: book.language }, `${chapterName(next.bit.chapter, next.bit.chapterTitle)}, ${bitTime(next.bit)}`),
+          next.bit.paras?.[0] && h('p', { class: 'soft next-preview' }, `Starts with: “${next.bit.paras[0].slice(0, 140)}${next.bit.paras[0].length > 140 ? '…' : ''}”`),
           (next.frame?.cliffhanger || (next.bit.chapter !== bit.chapter && next.hook)) && h('p', { class: 'soft' }, next.frame?.cliffhanger || next.hook),
         ],
         onward,

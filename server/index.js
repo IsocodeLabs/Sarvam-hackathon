@@ -7,7 +7,7 @@ import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, nextBit, progress } from './books.js';
+import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, ensureChapters, nextBit, progress } from './books.js';
 import { DISCOVERY_SYSTEM, FEEDBACK_SYSTEM, INSIGHT_SYSTEM, JOURNAL_MERGE_SYSTEM, JOURNAL_PROPOSAL_SYSTEM } from './prompts.js';
 import { answerPassageQuestion, getFramedBit, prefetchNextBit } from './bits-ai.js';
 import { evaluateAchievements, generatePatternInsight } from './achievements.js';
@@ -723,7 +723,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     if (made.chapters.length > 3000 || made.chapters.reduce((sum, c) => sum + c.paras.length, 0) > 100_000) {
       throw new HttpError(400, 'This file is cut into too many tiny pieces to read as a book. Save it with whole paragraphs, then add it again.');
     }
-    let chaptersWithMeta = made.chapters.map((c) => ({ image: null, ...c, ...fallbackEnrichment({ title: c.title, paras: c.paras, kind: made.kind }) }));
+    const splitChapters = ensureChapters(made.chapters, made.title);
+    let chaptersWithMeta = splitChapters.map((c) => ({ image: null, ...c, ...fallbackEnrichment({ title: c.title, paras: c.paras, kind: made.kind }) }));
     let summary = fallbackBookSummary({ title: made.title, author: made.author, kind: made.kind, chapters: chaptersWithMeta });
     if (useGroq()) {
       const overview = await generateBookOverview({ title: made.title, author: made.author, kind: made.kind, chapters: chaptersWithMeta, brain: groq });
@@ -1013,6 +1014,28 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         prefetchNextBit({ db, book, afterPosition: bit.to, targetWords: userBook.bitWords, ownerId: user.id, brain: groq, now });
       }
       const { image, hook, tryThis, askThis } = book.chapters[bit.chapter];
+      const chParas = book.chapters[bit.chapter].paras;
+      // Compute 1-based bit index within this chapter + estimated total bits + previous bit anchor.
+      let bitIndex = 1;
+      let chapterBitCount = 0;
+      let cursor = 0;
+      let prevPara = 0;
+      while (cursor < chParas.length) {
+        const b = nextBit({ chapters: [book.chapters[bit.chapter]] }, { chapter: 0, para: cursor }, userBook.bitWords);
+        if (!b) break;
+        chapterBitCount++;
+        if (b.from.para < bit.from.para) {
+          bitIndex++;
+          prevPara = b.from.para;
+        }
+        cursor = b.to.chapter === 0 ? b.to.para : chParas.length;
+        if (cursor <= b.from.para) break;
+      }
+      const prevBitFrom = bit.from.para > 0
+        ? { chapter: bit.chapter, para: prevPara }
+        : bit.chapter > 0
+          ? { chapter: bit.chapter - 1, para: 0 }
+          : null;
       const chapters = book.chapters.map((c, index) => ({
         index,
         title: c.title,
@@ -1025,6 +1048,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         bookTitle: book.title, author: book.author || '', bookKind: book.kind,
         bookSummary: book.summary || '',
         totalChapters: book.chapters.length, chapters,
+        bitIndex, chapterBitCount: Math.max(bitIndex, chapterBitCount), prevBitFrom,
       };
     },
 

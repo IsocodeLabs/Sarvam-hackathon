@@ -131,6 +131,77 @@ function toParts(paras) {
   return parts.map((part, k) => ({ title: `Part ${k + 1} of ${parts.length}`, paras: part }));
 }
 
+const STRUCTURED_HEADING = /^(?:part|module|unit|section|lecture|topic)\s+(?:[a-z0-9ivx]+)(?:\s*[:.—–-]\s*(.+)|\s+(\p{Lu}.+))$/iu;
+
+function cleanHeadingTitle(raw) {
+  return String(raw ?? '').replace(/\s+/g, ' ').replace(/^[•\-–—*]\s*/, '').replace(/\s*\([^)]{0,60}\)\s*$/, '').trim().slice(0, 72);
+}
+
+/**
+ * Ensures long uploaded docs (e.g. OCR'd PDFs without "Chapter N" lines) still become
+ * a navigable multi-chapter list while keeping EVERY single paragraph verbatim.
+ */
+export function ensureChapters(chapters, fallbackTitle = 'My book') {
+  if (chapters.length >= 2) return chapters;
+  const all = chapters[0]?.paras ?? [];
+  const totalWords = sum(all.map(countWords));
+  if (all.length < 16 || totalWords < 1000) return chapters;
+
+  // 1) First try splitting on structured headings (PART P:, PART A —, MODULE 1:, UNIT 2:, etc.)
+  const marks = [];
+  all.forEach((p, idx) => {
+    const trimmed = p.trim();
+    if (trimmed.length >= 4 && trimmed.length <= 105 && STRUCTURED_HEADING.test(trimmed)) {
+      marks.push({ idx, title: cleanHeadingTitle(trimmed) });
+    }
+  });
+
+  let groups = [];
+  if (marks.length >= 2) {
+    if (marks[0].idx > 0) {
+      groups.push({ title: 'Overview & intro', paras: all.slice(0, marks[0].idx) });
+    }
+    marks.forEach((m, k) => {
+      const end = marks[k + 1]?.idx ?? all.length;
+      if (end > m.idx) groups.push({ title: m.title || `Part ${k + 1}`, paras: all.slice(m.idx, end) });
+    });
+  } else {
+    groups = [{ title: chapters[0]?.title || fallbackTitle, paras: all }];
+  }
+
+  // 2) Subdivide any oversized section (> ~1,400 words) so no single chapter is a giant wall.
+  const TARGET = 950;
+  const result = [];
+  let autoPart = 1;
+  for (const g of groups) {
+    const gWords = sum(g.paras.map(countWords));
+    if (gWords <= 1450 || g.paras.length < 12) {
+      result.push(g);
+      continue;
+    }
+    const partsCount = Math.max(2, Math.min(20, Math.round(gWords / TARGET)));
+    let cursor = 0;
+    for (let k = 0; k < partsCount; k++) {
+      const isLast = k === partsCount - 1;
+      const targetChunk = gWords / partsCount;
+      const slice = [];
+      let w = 0;
+      while (cursor < g.paras.length && (isLast || w < targetChunk || !slice.length)) {
+        slice.push(g.paras[cursor]);
+        w += countWords(g.paras[cursor]);
+        cursor++;
+        if (!isLast && g.paras.length - cursor <= partsCount - k - 1) break;
+      }
+      if (slice.length) {
+        const suffix = groups.length > 1 ? `${g.title} (${k + 1}/${partsCount})` : `Part ${autoPart} of ${partsCount}`;
+        autoPart++;
+        result.push({ title: suffix.slice(0, 72), paras: slice });
+      }
+    }
+  }
+  return result.length >= 2 ? result.map((c) => ({ ...c, image: null })) : chapters;
+}
+
 export function textToChapters(text, fallbackTitle) {
   const book = withGaps(withoutLicence(text).replace(/\r\n?/g, '\n'));
   const lines = book.split('\n').map((line) => line.trim());

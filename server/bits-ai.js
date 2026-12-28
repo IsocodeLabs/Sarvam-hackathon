@@ -57,9 +57,9 @@ export async function getFramedBit({ db, book, position, targetWords, ownerId = 
   if (!base) return null;
   const sharedOwner = book.credit === 'Your upload' ? ownerId : null;
   const cached = cacheLookup(db, book.id, sharedOwner, base.from.chapter, base.from.para, isRescue);
-  if (cached) {
+  if (cached && cached.toPara > base.from.para) {
     const ch = book.chapters[base.from.chapter];
-    const bit = bitFromCut(book, base, ch, Math.min(ch.paras.length, cached.toPara || (base.from.para + base.paras.length)));
+    const bit = bitFromCut(book, base, ch, Math.min(ch.paras.length, cached.toPara));
     return { bit, frame: { bridge: cached.bridge, cliffhanger: cached.cliffhanger, cutReason: cached.cutReason, isRescue: Boolean(cached.isRescue) } };
   }
 

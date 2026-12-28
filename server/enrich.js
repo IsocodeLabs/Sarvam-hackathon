@@ -89,7 +89,7 @@ export async function pickChapter(book, reasonText, brain) {
   }
 }
 
-const GENERIC_TITLE = /^(?:part \d+ of \d+|before the first chapter|chapter \d+|my book|untitled)$/i;
+const GENERIC_TITLE = /^(?:part \d+(?: of \d+)?|section \d+|before the first chapter|chapter \d+|overview & intro|my book|untitled)(?:\s*\(\d+\/\d+\))?$|\(\d+\/\d+\)$/i;
 
 export function fallbackBookSummary(book) {
   const names = (book.chapters ?? []).slice(0, 8).map((c) => c.title).filter(Boolean).join(', ');

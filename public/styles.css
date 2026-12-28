@@ -515,6 +515,9 @@ h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
   margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--edge);
 }
+.bit-nav-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.bit-nav-row .wide { flex: 1 1 180px; width: auto; }
+.next-preview { font-style: italic; font-size: 0.9rem; margin-top: 4px; }
 .nav-ch { max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.875rem; }
 @media (min-width: 1000px) {
   .toc-panel { display: block; }
