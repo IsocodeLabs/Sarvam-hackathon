@@ -1,3 +1,5 @@
+import { initDictation } from './dictate.js';
+
 const $ = (id) => document.getElementById(id);
 const main = $('main');
 const nav = $('nav');
@@ -498,70 +500,6 @@ const missingText = (pages) => {
 
 const toChapters = (book) => book.chapters.map(({ title }, index) => ({ value: index, title: chapterName(index, title), lang: book.language }));
 
-// Reusable microphone dictation helper (uses Saaras v4 via POST /api/dictate).
-function dictateButton(targetInput, onDone) {
-  let rec = null;
-  let btn;
-  btn = button('Dictate', {
-    class: 'btn quiet',
-    title: 'Speak instead of typing',
-    onclick: async () => {
-      if (rec) {
-        rec.stop();
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const { toWav } = await import('./recorder.js');
-        const ctx = new AudioContext({ sampleRate: 16000 });
-        const src = ctx.createMediaStreamSource(stream);
-        const proc = ctx.createScriptProcessor(4096, 1, 1);
-        const chunks = [];
-        proc.onaudioprocess = (e) => {
-          const f32 = e.inputBuffer.getChannelData(0);
-          const i16 = new Int16Array(f32.length);
-          for (let i = 0; i < f32.length; i++) i16[i] = Math.max(-32768, Math.min(32767, f32[i] * 32767));
-          chunks.push(i16);
-        };
-        src.connect(proc);
-        proc.connect(ctx.destination);
-        btn.textContent = 'Stop recording';
-        rec = {
-          stop: async () => {
-            rec = null;
-            btn.textContent = 'Transcribing…';
-            proc.disconnect();
-            src.disconnect();
-            stream.getTracks().forEach((t) => t.stop());
-            await ctx.close().catch(() => {});
-            const total = chunks.reduce((s, c) => s + c.length, 0);
-            const pcm = new Int16Array(total);
-            let off = 0;
-            for (const c of chunks) { pcm.set(c, off); off += c.length; }
-            try {
-              const res = await fetch('/api/dictate', { method: 'POST', headers: { 'x-adhoori': '1', 'content-type': 'audio/wav' }, body: toWav(pcm, 16000) });
-              const data = await res.json();
-              if (!res.ok) throw new Error(data.error || 'Could not transcribe.');
-              if (data.text) {
-                targetInput.value = targetInput.value.trim() ? `${targetInput.value.trim()} ${data.text}` : data.text;
-                targetInput.dispatchEvent(new Event('input'));
-                onDone?.(data.text);
-              }
-            } catch (err) {
-              toast(err.message);
-            } finally {
-              btn.textContent = 'Dictate';
-            }
-          },
-        };
-      } catch {
-        toast('Microphone access is needed for voice dictation.');
-      }
-    },
-  });
-  return btn;
-}
-
 function whereStopped() {
   const { book } = draft;
   return stepTaps({
@@ -633,7 +571,6 @@ function whyStarted() {
     whyChip,
     h('div', { class: 'disc-row' },
       chatInput,
-      !voiceOff() && dictateButton(chatInput),
       button('Send', { class: 'btn primary', onclick: sendChat })),
     !voiceOff() && h('label', { class: 'disc-voice' }, speakToggle, ' Play Riya’s reply aloud'));
 
@@ -982,9 +919,7 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
       h('h2', null, idea ? 'One small thing to try' : 'Reflection & feedback'),
       h('p', { class: 'prompt' }, prompt),
       field(idea ? 'How it went, or how you will do it' : 'Your thoughts on this bit', answer),
-      !voiceOff() && h('div', { class: 'row-actions' }, dictateButton(answer)),
       field('Add to your book journal? (optional)', journalBox),
-      !voiceOff() && h('div', { class: 'row-actions' }, dictateButton(journalBox)),
       h('div', { class: 'row-actions' }, fbBtn),
       replySlot),
     nextCallRow())];
@@ -1501,6 +1436,8 @@ document.addEventListener('visibilitychange', async () => {
 addEventListener('adhoori:journal', ({ detail }) => showJournalProposal(detail));
 
 const SCREENS = { start, read, calls, books };
+
+initDictation({ onError: (msg) => toast(msg) });
 
 worker = navigator.serviceWorker?.register('/sw.js') ?? null;
 worker?.catch((err) => console.error('Ringing in the background is off', err));
