@@ -13,6 +13,7 @@ import { openDb, userBookOut, userOut } from './db.js';
 import { enrichChapter, fallbackEnrichment, pickChapter } from './enrich.js';
 import { CALL_WINDOW, PLANS, localParts, toUtc } from './planner.js';
 import { isPushEndpoint, publicKey, pushRing } from './push.js';
+import * as groq from './groq.js';
 import * as sarvam from './sarvam.js';
 import { cancelPromises, callsFrom, endCall, nextCallAt, promiseCall, resumeRings, stopCalling, tick } from './scheduler.js';
 import { SWITCHED_OFF, UploadError, importUpload, sniff } from './upload.js';
@@ -164,6 +165,13 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     db.run('UPDATE users SET spent = ? + CASE WHEN spentOn = ? THEN spent ELSE 0 END, spentOn = ? WHERE id = ?', rupees, day, day, hold.userId);
   }
   sarvam.onSpend((rupees) => charge(rupees, payer.getStore()));
+  groq.onUsage(({ model, promptTokens, completionTokens }) => {
+    if (closed) return;
+    db.run(
+      `INSERT INTO aiUsage (date, model, requests, promptTokens, completionTokens) VALUES (?, ?, 1, ?, ?)
+       ON CONFLICT (date, model) DO UPDATE SET requests = requests + 1, promptTokens = promptTokens + excluded.promptTokens, completionTokens = completionTokens + excluded.completionTokens`,
+      spendDay(), model, promptTokens, completionTokens);
+  });
 
   const spentToday = (id) => ({
     all: db.get('SELECT rupees FROM spend WHERE date = ?', spendDay())?.rupees ?? 0,
@@ -214,11 +222,16 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   }
   // Rupees for each character we send, on the high side of the prices in sarvam.js.
   const PER_CHAR = { chat: 5e-6, chatJson: 5e-6, decide: 2e-6, translate: 0.002, transliterate: 0.002, speak: 0.002 };
-  // A running call may go on after the cap is reached: call.js then falls back to its hand-written lines.
+  // When GROQ_API_KEY is set, Groq handles ALL intelligence (chat, chatJson, decide); Sarvam handles Vision, STT, TTS & Translate/Transliterate only.
+  const useGroq = () => groq.hasKey();
   const sarvamFor = (user) => ({
     ...sarvam,
-    ...Object.fromEntries(['chat', 'chatJson', 'decide', 'translate', 'transliterate'].map((name) =>
+    ...Object.fromEntries(['translate', 'transliterate'].map((name) =>
       [name, (args) => paid(user, 0.02 + JSON.stringify(args).length * PER_CHAR[name], () => sarvam[name](args))])),
+    ...Object.fromEntries(['chat', 'chatJson', 'decide'].map((name) =>
+      [name, (args) => (useGroq()
+        ? groq[name](args)
+        : paid(user, 0.02 + JSON.stringify(args).length * PER_CHAR[name], () => sarvam[name](args)))])),
   });
   // A phone that rings and then stays silent is worse than no call, so a call rings only when the last time we asked for speech it worked.
   // If we were refused, or nothing was spoken since the start, the tick first has one short word spoken, unheard, to find out.
@@ -599,7 +612,9 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     const { title, paras } = chapters[n];
     // shortcut: one try per chapter, the plain hook stays if the model fails; add a retry count if that is common.
     // About the price of the longest chapter: Rs 0.25.
-    const extra = await paid({ id: ownerId }, 0.25, () => enrichChapter({ title, paras, kind })).catch(logError);
+    const extra = useGroq()
+      ? await enrichChapter({ title, paras, kind, brain: groq }).catch(logError)
+      : await paid({ id: ownerId }, 0.25, () => enrichChapter({ title, paras, kind })).catch(logError);
     if (closed) return;
     const row = db.get('SELECT ownerId, todo, createdAt FROM books WHERE id = ?', bookId);
     if (!row) return;
@@ -682,10 +697,19 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   const api = {
     'GET /api/config': () => ({
       live: sarvam.hasKey(),
+      groqLive: groq.hasKey(),
+      brainProvider: groq.hasKey() ? 'groq' : 'sarvam',
       languages: sarvam.LANGS.map(({ id, label }) => ({ id, label })),
       plans: Object.entries(PLANS).map(([id, { label, callsPerDay }]) => ({ id, label, callsPerDay })),
       window: CALL_WINDOW,
       pushKey,
+    }),
+
+    'GET /api/ai/usage': () => ({
+      provider: groq.hasKey() ? 'groq' : 'sarvam',
+      date: spendDay(),
+      models: db.all('SELECT model, requests, promptTokens, completionTokens FROM aiUsage WHERE date = ? ORDER BY requests DESC', spendDay()),
+      cooldowns: groq.modelCooldowns(),
     }),
 
     'GET /api/me': ({ req, res, user }) => me((user ?? newReader(req, res)).id),
@@ -763,9 +787,9 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       });
       enrichMore();
       let suggestion = null;
-      if (reason && !voiceProblem(user) && allow(`paid:${user.id}`, 60, MINUTE)) {
-        if (['hinglish', 'hi-IN'].includes(user.lang) && inLatinLetters(reason)) spellOut(user, userBook.id, reason).catch(logError);
-        const pick = await paid(user, 0.1, () => pickChapter(book, reason)).catch(() => null);
+      if (reason && (useGroq() || !voiceProblem(user)) && allow(`paid:${user.id}`, 60, MINUTE)) {
+        if (!voiceProblem(user) && ['hinglish', 'hi-IN'].includes(user.lang) && inLatinLetters(reason)) spellOut(user, userBook.id, reason).catch(logError);
+        const pick = await (useGroq() ? pickChapter(book, reason, groq) : paid(user, 0.1, () => pickChapter(book, reason))).catch(() => null);
         if (pick && pick.confidence >= 0.45 && pick.chapter !== chapter) suggestion = { chapter: pick.chapter, title: book.chapters[pick.chapter].title };
       }
       return { userBook: userBookOut(userBook), suggestion };

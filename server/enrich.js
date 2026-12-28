@@ -1,5 +1,8 @@
 import { countWords } from './books.js';
-import { chatJson, decide } from './sarvam.js';
+import * as groq from './groq.js';
+import * as sarvam from './sarvam.js';
+
+const activeBrain = (brain) => brain ?? (groq.hasKey() ? groq : sarvam);
 
 const MAX_CHARS = 40_000; // shortcut: the model sees only the start of a very long chapter, split long chapters if summaries miss the end
 
@@ -37,7 +40,7 @@ export function fallbackEnrichment({ title, paras, kind }) {
   };
 }
 
-export async function enrichChapter({ title, paras, kind }) {
+export async function enrichChapter({ title, paras, kind, brain }) {
   const fallback = fallbackEnrichment({ title, paras, kind });
   // Without < and > nothing in a book can look like the end of its own fence.
   const text = paras.join('\n\n').replace(/[<>]/g, ' ');
@@ -45,7 +48,7 @@ export async function enrichChapter({ title, paras, kind }) {
   const fields = ['hook', 'hookEvidence', 'summary', extra];
   let made;
   try {
-    made = await chatJson({
+    made = await activeBrain(brain).chatJson({
       system: `${SYSTEM}\n${BY_KIND[kind]}`,
       user: `<chapter_title>${title.replace(/[<>]/g, ' ')}</chapter_title>\n<chapter_text>\n${text.slice(0, MAX_CHARS)}\n</chapter_text>`,
       name: 'chapter_lines',
@@ -68,12 +71,12 @@ export async function enrichChapter({ title, paras, kind }) {
   };
 }
 
-export async function pickChapter(book, reasonText) {
+export async function pickChapter(book, reasonText, brain) {
   if (book.kind !== 'nonfiction' || !reasonText?.trim() || book.chapters.length < 2) return null;
   const criteria = Object.fromEntries(book.chapters.slice(0, 254).map((c, i) => [`chapter_${i}`, `${c.title}: ${c.summary || c.hook}`]));
   criteria.none = 'No chapter speaks to this reason';
   try {
-    const { pick } = await decide({
+    const { pick } = await activeBrain(brain).decide({
       state: { reader_reason: reasonText },
       questions: { pick: { type: 'choice', instructions: 'Which chapter of this book speaks most directly to why the reader wanted to read it?', criteria } },
     });

@@ -28,15 +28,49 @@ CREATE TABLE IF NOT EXISTS bits (
   id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users ON DELETE CASCADE, userBookId TEXT NOT NULL REFERENCES userBooks ON DELETE CASCADE,
   callId TEXT UNIQUE, at INTEGER NOT NULL, words INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pushSubs (endpoint TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS aiUsage (
+  date TEXT NOT NULL, model TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0,
+  promptTokens INTEGER NOT NULL DEFAULT 0, completionTokens INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (date, model));
+CREATE TABLE IF NOT EXISTS bitFrames (
+  id TEXT PRIMARY KEY, bookId TEXT NOT NULL, ownerId TEXT REFERENCES users ON DELETE CASCADE,
+  fromChapter INTEGER NOT NULL, fromPara INTEGER NOT NULL, toChapter INTEGER NOT NULL, toPara INTEGER NOT NULL,
+  bridge TEXT NOT NULL DEFAULT '', cliffhanger TEXT NOT NULL DEFAULT '', cutReason TEXT NOT NULL DEFAULT '',
+  isRescue INTEGER NOT NULL DEFAULT 0, createdAt INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS feedback (
+  id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users ON DELETE CASCADE, userBookId TEXT NOT NULL REFERENCES userBooks ON DELETE CASCADE,
+  bitKey TEXT NOT NULL, text TEXT NOT NULL, aiReply TEXT NOT NULL DEFAULT '', createdAt INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS journal (
+  id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users ON DELETE CASCADE, userBookId TEXT NOT NULL REFERENCES userBooks ON DELETE CASCADE,
+  bitKey TEXT NOT NULL, callId TEXT, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'proposed',
+  version INTEGER NOT NULL DEFAULT 1, updatedFrom TEXT NOT NULL DEFAULT 'call',
+  createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, UNIQUE (userId, userBookId, bitKey));
+CREATE TABLE IF NOT EXISTS discoveries (
+  id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users ON DELETE CASCADE, bookId TEXT NOT NULL,
+  messages TEXT NOT NULL DEFAULT '[]', derivedWhy TEXT NOT NULL DEFAULT '', updatedAt INTEGER NOT NULL,
+  UNIQUE (userId, bookId));
+CREATE TABLE IF NOT EXISTS achievements (
+  userId TEXT NOT NULL REFERENCES users ON DELETE CASCADE, badgeId TEXT NOT NULL, unlockedAt INTEGER NOT NULL,
+  PRIMARY KEY (userId, badgeId));
+CREATE TABLE IF NOT EXISTS googleAuth (
+  userId TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE, email TEXT NOT NULL DEFAULT '',
+  refreshTokenEnc TEXT NOT NULL, accessToken TEXT NOT NULL DEFAULT '', expiresAt INTEGER NOT NULL DEFAULT 0,
+  calendarId TEXT NOT NULL DEFAULT 'primary', connectedAt INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS callsByUser ON calls (userId, status);
 CREATE INDEX IF NOT EXISTS callsByStatus ON calls (status);
 CREATE INDEX IF NOT EXISTS notesByUser ON notes (userId, at);
 CREATE INDEX IF NOT EXISTS bitsByUser ON bits (userId, at);
 CREATE INDEX IF NOT EXISTS booksList ON books (ownerId, createdAt, id, todo);
+CREATE INDEX IF NOT EXISTS bitFramesLookup ON bitFrames (bookId, fromChapter, fromPara, isRescue);
+CREATE INDEX IF NOT EXISTS journalByBook ON journal (userId, userBookId, updatedAt);
 `;
 // Newer columns, added one by one so that a database made before them keeps working. users.spent is in rupees, for the day spentOn.
 const ADDED = [['userBooks', 'reasonSpoken', 'TEXT'], ['users', 'spentOn', 'TEXT'], ['users', 'spent', 'REAL NOT NULL DEFAULT 0'],
-  ['calls', 'shown', 'INTEGER NOT NULL DEFAULT 0'], ['calls', 'turnNo', 'INTEGER']];
+  ['calls', 'shown', 'INTEGER NOT NULL DEFAULT 0'], ['calls', 'turnNo', 'INTEGER'],
+  ['calls', 'reason', 'TEXT'], ['calls', 'calendarEventId', 'TEXT'], ['calls', 'seen', 'INTEGER NOT NULL DEFAULT 0'],
+  ['userBooks', 'reminderEnabled', 'INTEGER NOT NULL DEFAULT 1'], ['userBooks', 'callTime', 'TEXT'],
+  ['userBooks', 'planOverride', 'TEXT'], ['userBooks', 'syncCalendar', 'INTEGER NOT NULL DEFAULT 0'],
+  ['userBooks', 'isFresh', 'INTEGER NOT NULL DEFAULT 0'], ['userBooks', 'discoveryWhy', 'TEXT']];
 
 // Keeps the last things put in, up to `limit` in size together.
 function shelf(limit) {
