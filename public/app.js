@@ -875,22 +875,66 @@ async function read() {
   ];
 }
 
+// Reusable dialog presenting a proposed (or merged updated) journal entry.
+function showJournalProposal({ entry, isUpdate }) {
+  if (!entry) return;
+  const area = h('textarea', { rows: 5, maxlength: 1500 }, entry.text);
+  const dlg = h('dialog', { class: 'ask journal-dlg' },
+    h('div', { class: 'log-head' },
+      riyaAvatar('reading', 'sm'),
+      h('div', null,
+        h('p', { class: 'label' }, isUpdate ? `Updated journal proposal · v${entry.version}` : 'Add to your book journal?'),
+        h('h2', null, isUpdate ? 'Merged entry ready' : 'Riya drafted an entry'))),
+    isUpdate && h('p', { class: 'soft' }, 'This updates your earlier proposal for this same reading bit so there are no duplicates.'),
+    area,
+    h('div', { class: 'ask-actions' },
+      button('Save to journal', {
+        class: 'btn primary',
+        onclick: async () => {
+          await api(`/journal/${entry.id}`, { method: 'PATCH', body: { text: area.value.trim(), status: 'saved' } }).catch((e) => toast(e.message));
+          dlg.close(); dlg.remove();
+          toast(isUpdate ? 'Journal entry updated!' : 'Added to your book journal!');
+        },
+      }),
+      button('Skip', {
+        class: 'btn quiet',
+        onclick: async () => {
+          await api(`/journal/${entry.id}`, { method: 'PATCH', body: { status: 'dismissed' } }).catch(() => {});
+          dlg.close(); dlg.remove();
+        },
+      })));
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
 function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook }, next) {
   delete main.dataset.place;
   const fiction = book.kind === 'fiction';
-  // The chapter's own question or idea may give away a part they have not reached.
+  const bitKey = `${bit.from.chapter}.${bit.from.para}`;
   const idea = endsChapter && !fiction && tryThis;
   const prompt = idea || (fiction ? (endsChapter && askThis) || 'What do you think so far?' : 'What will you take from this bit?');
   const [title, lead, onward] = endsBook ? ending(book, 'btn primary wide') : [
     endsChapter ? 'That chapter is done' : 'That is your bit for today',
     `Your place is saved: ${percentRead(progress.percent)}.`,
-    // Another tab may have opened a different book since.
     button('Read the next bit', { class: 'btn primary wide', onclick: ({ currentTarget }) => (me.user.activeUserBookId === book.id ? go('read') : act(currentTarget, () => carryOn({ id: book.id, status: 'reading' }))) }),
   ];
 
-  const answer = h('textarea', { rows: 3, maxlength: 500 });
+  const answer = h('textarea', { rows: 3, maxlength: 500, placeholder: 'Share a thought, question, or reaction…' });
+  const journalBox = h('textarea', { rows: 3, maxlength: 600, placeholder: 'Optional line to add to your book journal…' });
+  const replySlot = h('p', { class: 'ask-reply' });
+  const fbBtn = button('Get Riya’s feedback & draft journal', {
+    class: 'btn ink',
+    onclick: () => act(fbBtn, async () => {
+      const { reply, journal } = await api(`/userbooks/${book.id}/feedback`, {
+        method: 'POST',
+        body: { bitKey, bitText: bit.paras.join('\n').slice(0, 1400), text: answer.value.trim(), journalNote: journalBox.value.trim() },
+      });
+      replySlot.textContent = `Riya: ${reply}`;
+      if (journal) showJournalProposal(journal);
+    }),
+  });
   let kept = '';
-  let noteId = null; // a look at another app saves the answer so far, and the finished one takes its place
+  let noteId = null;
   leaving = () => {
     const text = answer.value.trim();
     if (text === kept) return;
@@ -904,11 +948,9 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
       .then(async ({ note }) => {
         await dropOld();
         noteId = note.id;
-        toast('Your answer is saved in Books.');
       }, (err) => {
-        // The server will never take these words, and what it answers may be the number of a helpline.
         if (err.status < 500) return toast(err.message, 'Okay', () => {}, { stays: true });
-        kept = null; // so that moving on sends it again
+        kept = null;
         toast(err.message, 'Try again', send, { stays: true });
       });
     return text ? send() : dropOld();
@@ -916,15 +958,15 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
 
   return [h('div', { class: 'narrow' },
     h('section', { class: 'panel glass' },
-      heading(title),
-      h('p', { class: 'lead' }, lead),
+      h('div', { class: 'log-head' }, riyaAvatar('cheering', 'sm'), h('div', null, heading(title), h('p', { class: 'lead' }, lead))),
       h('div', { class: 'after-next' },
         !endsBook && next?.bit && [
           h('p', { class: 'label' }, 'What comes next'),
           h('p', { class: 'choice-title', lang: book.language }, `${chapterName(next.bit.chapter, next.bit.chapterTitle)}, ${bitTime(next.bit)}`),
-          next.bit.chapter !== bit.chapter && next.hook && h('p', { class: 'soft' }, next.hook),
+          (next.frame?.cliffhanger || (next.bit.chapter !== bit.chapter && next.hook)) && h('p', { class: 'soft' }, next.frame?.cliffhanger || next.hook),
         ],
         onward,
+        !voiceOff() && button('Call Riya about this chapter', { class: 'btn wide', onclick: () => callNow(book.id, `Chapter discussion: ${bit.chapterTitle}`) }, icon('phone')),
         button('Not done yet, go back', {
           class: 'btn quiet wide',
           onclick: ({ currentTarget }) => act(currentTarget, async () => {
@@ -934,9 +976,14 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
           }),
         }))),
     h('section', { class: 'panel glass' },
-      h('h2', null, idea ? 'One small thing to try' : 'A question to sit with'),
+      h('h2', null, idea ? 'One small thing to try' : 'Reflection & feedback'),
       h('p', { class: 'prompt' }, prompt),
-      field(idea ? 'How it went, or how you will do it, if you like' : 'Your answer, if you like', answer, 'Saved when you go on. I may ask you about it on a call.')),
+      field(idea ? 'How it went, or how you will do it' : 'Your thoughts on this bit', answer),
+      !voiceOff() && h('div', { class: 'row-actions' }, dictateButton(answer)),
+      field('Add to your book journal? (optional)', journalBox),
+      !voiceOff() && h('div', { class: 'row-actions' }, dictateButton(journalBox)),
+      h('div', { class: 'row-actions' }, fbBtn),
+      replySlot),
     nextCallRow())];
 }
 
@@ -1290,9 +1337,9 @@ new MutationObserver(() => {
   if ($('call-root').querySelector('dialog[open]')) player.pause();
 }).observe($('call-root'), { subtree: true, childList: true, attributeFilter: ['open'] });
 
-function callNow(userBookId) {
+function callNow(userBookId, reason = '') {
   stopListening();
-  if (callUi?.startCallNow) callUi.startCallNow(userBookId);
+  if (callUi?.startCallNow) callUi.startCallNow(userBookId, reason);
   else toast('Calls did not load. Reload the page to try again.', 'Reload', () => location.reload());
 }
 
@@ -1325,6 +1372,8 @@ document.addEventListener('visibilitychange', async () => {
   const moved = now?.user.tz !== Intl.DateTimeFormat().resolvedOptions().timeZone; // they travelled with the app open
   if (now && me && (moved || now.dropNotice !== me.dropNotice || now.nextCallAt !== me.nextCallAt || now.user.tz !== zoneHere())) refresh();
 });
+
+addEventListener('adhoori:journal', ({ detail }) => showJournalProposal(detail));
 
 const SCREENS = { start, read, calls, books };
 

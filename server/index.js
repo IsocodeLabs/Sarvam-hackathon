@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, nextBit, progress } from './books.js';
 import { DISCOVERY_SYSTEM, FEEDBACK_SYSTEM, INSIGHT_SYSTEM, JOURNAL_MERGE_SYSTEM, JOURNAL_PROPOSAL_SYSTEM } from './prompts.js';
 import { answerPassageQuestion, getFramedBit, prefetchNextBit } from './bits-ai.js';
+import { generateTailoredFeedback, proposeJournalEntry } from './journal.js';
 import { harmIn, mustHear, startCall, takeTurn } from './call.js';
 import { openDb, userBookOut, userOut } from './db.js';
 import { enrichChapter, fallbackEnrichment, pickChapter } from './enrich.js';
@@ -966,6 +967,80 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         progress: progress(book, to), tryThis: endsChapter ? chapter.tryThis : null, askThis: endsChapter ? chapter.askThis : null, bitWords,
         endsChapter, endsBook: !nextBit(book, to, bitWords), partial: book.partial ?? null,
       };
+    },
+
+    async 'POST /api/userbooks/:id/feedback'({ req, user, id }) {
+      const { bitKey = '', bitText = '', text = '', journalNote = '' } = await readJson(req);
+      const userBook = ownUserBook(user, id);
+      const book = db.book(userBook.bookId);
+      const cleanFeedback = cleanText(text, 600, 'Keep feedback under 600 characters.');
+      const cleanJournal = cleanText(journalNote, 800, 'Keep journal note under 800 characters.');
+      kindWords(cleanFeedback);
+      kindWords(cleanJournal);
+      const key = String(bitKey || `${userBook.chapter}.${userBook.para}`).slice(0, 40);
+      const prog = progress(book, userBook);
+      const reply = await generateTailoredFeedback({
+        book, bitText: String(bitText).slice(0, 1400), progressPercent: prog.percent,
+        userText: cleanFeedback, brain: useGroq() ? groq : null,
+      });
+      if (cleanFeedback) {
+        db.run('INSERT INTO feedback (id, userId, userBookId, bitKey, text, aiReply, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          randomUUID(), user.id, userBook.id, key, cleanFeedback, reply, now());
+      }
+      const sourceText = [cleanFeedback, cleanJournal].filter(Boolean).join('\n');
+      let journal = null;
+      if (sourceText) {
+        journal = await proposeJournalEntry({
+          db, userId: user.id, userBookId: userBook.id, bitKey: key, source: 'feedback', sourceText,
+          bookTitle: book.title, chapterTitle: chapterOf(book, userBook.chapter).title,
+          brain: useGroq() ? groq : null, now,
+        });
+      }
+      return { reply, journal };
+    },
+
+    async 'POST /api/calls/:id/journal'({ req, user, id }) {
+      const call = ownCall(user, id);
+      const body = await readJson(req);
+      const userBook = ownUserBook(user, call.userBookId);
+      const book = db.book(userBook.bookId);
+      const recentNotes = db.all('SELECT text FROM notes WHERE userId = ? AND userBookId = ? AND at >= ? ORDER BY at', user.id, userBook.id, call.answeredAt || 0).map((n) => n.text);
+      const summary = [String(body.notes ?? '').trim(), ...recentNotes].filter(Boolean).join(' ')
+        || `Completed a ${call.outcome || 'short'} reading call with Riya on ${book.title} (${chapterOf(book, userBook.chapter).title}).`;
+      const bitKey = `${userBook.chapter}.${userBook.para}`;
+      const journal = await proposeJournalEntry({
+        db, userId: user.id, userBookId: userBook.id, bitKey, callId: call.id, source: 'call', sourceText: summary,
+        bookTitle: book.title, chapterTitle: chapterOf(book, userBook.chapter).title,
+        brain: useGroq() ? groq : null, now,
+      });
+      return { journal };
+    },
+
+    'GET /api/journal'({ user, query }) {
+      const ubId = query.get('userBookId');
+      const rows = ubId
+        ? db.all(`SELECT j.*, ub.bookId FROM journal j JOIN userBooks ub ON ub.id = j.userBookId WHERE j.userId = ? AND j.userBookId = ? AND j.status != 'dismissed' ORDER BY j.updatedAt DESC`, user.id, ubId)
+        : db.all(`SELECT j.*, ub.bookId FROM journal j JOIN userBooks ub ON ub.id = j.userBookId WHERE j.userId = ? AND j.status != 'dismissed' ORDER BY j.updatedAt DESC LIMIT 50`, user.id);
+      return { entries: rows.map(({ bookId, ...r }) => ({ ...r, bookTitle: db.cover(bookId).title })) };
+    },
+
+    async 'PATCH /api/journal/:id'({ req, user, id }) {
+      const row = db.get('SELECT * FROM journal WHERE id = ? AND userId = ?', id, user.id);
+      if (!row) throw notFound();
+      const { text, status } = await readJson(req);
+      need(status === undefined || ['proposed', 'saved', 'dismissed'].includes(status), 'Invalid journal status.');
+      const nextText = text !== undefined ? cleanText(text, 1500, 'Keep journal entry under 1500 characters.') : row.text;
+      if (text !== undefined) kindWords(nextText);
+      db.run('UPDATE journal SET text = ?, status = ?, updatedAt = ? WHERE id = ?', nextText, status ?? row.status, now(), id);
+      return { entry: db.get('SELECT * FROM journal WHERE id = ?', id) };
+    },
+
+    async 'DELETE /api/journal/:id'({ req, user, id }) {
+      await readJson(req);
+      const row = db.get('SELECT id FROM journal WHERE id = ? AND userId = ?', id, user.id);
+      if (!row) throw notFound();
+      db.run('DELETE FROM journal WHERE id = ?', id);
+      return { ok: true };
     },
 
     async 'POST /api/userbooks/:id/note'({ req, user, id }) {

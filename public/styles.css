@@ -335,3 +335,10 @@ h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
 .disc-voice { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 0.875rem; color: var(--fg-2); }
 .disc-voice input { width: auto; min-height: auto; }
 .disc-why:not(:empty) { margin-bottom: 10px; }
+
+/* ---- journal dialog & timeline ---- */
+.journal-dlg { width: min(520px, calc(100vw - 32px)); }
+.journal-dlg textarea { margin: 12px 0 16px; }
+.journal-list { display: grid; gap: 12px; margin-top: 12px; }
+.journal-item { padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r-md); background: var(--field); }
+.journal-item p + .meta { margin-top: 6px; }

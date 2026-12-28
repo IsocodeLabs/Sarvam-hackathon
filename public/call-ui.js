@@ -39,8 +39,8 @@ export function initCalls(options) {
   poll();
 }
 
-export function startCallNow(userBookId) {
-  if (mode === 'idle') talk(null, userBookId);
+export function startCallNow(userBookId, reason = '') {
+  if (mode === 'idle') talk(null, userBookId, reason);
 }
 
 // ---- small helpers ----
@@ -247,7 +247,7 @@ async function decline(again) {
 // ---- the call ----
 
 /** One whole call, from "Connecting" to the summary. `call` is null when the reader starts it themselves. */
-function talk(call, userBookId) {
+function talk(call, userBookId, callReason = '') {
   mode = 'call';
   pollNo++; // a ring check still on its way is about this call
   let turnNo = Math.floor(Math.random() * 9000); // two pages in one call must not count alike
@@ -566,7 +566,7 @@ function talk(call, userBookId) {
     let turn;
     try {
       if (!call) {
-        call = (await api('/api/calls/now', { userBookId })).call;
+        call = (await api('/api/calls/now', { userBookId, reason: callReason })).call;
         if (over) return hangup();
         introduce();
       }
@@ -628,7 +628,15 @@ function talk(call, userBookId) {
       : heardSome ? ['You read a little', `The next call starts again from that passage of ${name}.`]
       : ['No reading this time', `That is fine. Your place in ${name} is saved.`];
     const nextLine = el('p', { className: 'call-next-time', textContent: 'Checking' });
-    const goOn = () => { hide(); onChange(); poll(); };
+    const goOn = async () => {
+      hide();
+      onChange();
+      poll();
+      if (!helpline && connectedAt && call?.id) {
+        const res = await api(`/api/calls/${call.id}/journal`, { notes: wordsRead ? `Read about ${minutes} minute(s) of ${name} on the call with Riya.` : '' }).catch(() => null);
+        if (res?.journal) dispatchEvent(new CustomEvent('adhoori:journal', { detail: res.journal }));
+      }
+    };
     show('done', goOn,
       el('div', { className: 'call-side' },
         el('div', { className: 'call-who' },
