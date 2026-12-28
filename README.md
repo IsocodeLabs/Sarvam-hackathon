@@ -46,7 +46,7 @@ Words that may only be an accident, a medicine or a joke are judged by Sarvam Pr
 | Product | Job |
 |---|---|
 | Saaras v4 | Hears you, including mixed Hindi and English |
-| Sarvam Prism | Decides what you meant: free, busy, an excuse, a question, or in distress |
+| Sarvam Prism | Decides what you meant: free, busy, an excuse, a question, or in distress. Also tells when the answer to your question is still to come in the book, so she never spoils it or makes one up |
 | Sarvam 105B (conversations) | Words the recap and short replies, using only the pages before your place and that teaser |
 | Sarvam 105B | Writes chapter hooks for uploaded books, checked against the book's own words |
 | Bulbul v4 Flash | Speaks and reads the book, streamed |

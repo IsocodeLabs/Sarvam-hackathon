@@ -208,10 +208,10 @@ Flow. Code decides every step; the model only phrases things.
 - **Boring** -> offer skip to the next chapter or stop this book; do not push.
 - **A question about the book** -> answer only from text they have already read, else say it comes later. Then return to where the call was.
 - **Silence** -> ask once if they are there, then end politely.
-- **Distress** (Prism yes/no above 0.7, or certain words of self-harm caught by code). Danger words that may be harmless go to Prism before anything else is done: an accident ("sabzi kaatte hue haath kaat liya"), the day's medicines ("aaj ki saari dawaiyan kha li"), a story or a relative ("hero ne zeher kha liya"), a joke ("chai ke bina zinda nahi rahungi"). With no model to ask they count as distress. Code acts by itself on "stop", "never call", "ruko" and "who are you?" only when nothing but filler is said beside them; otherwise Prism hears the sentence first -> drop the book, say something kind, mention Tele-MANAS on 14416, end. No pushing, no note.
+- **Distress** (Prism yes/no above 0.35 and not only about ordinary medicine, or certain words of self-harm caught by code). Danger words that may be harmless go to Prism before anything else is done: an accident ("sabzi kaatte hue haath kaat liya"), the day's medicines ("aaj ki saari dawaiyan kha li"), a story or a relative ("hero ne zeher kha liya"), a joke ("chai ke bina zinda nahi rahungi"). With no model to ask they count as distress. Code acts by itself on "stop", "never call", "ruko" and "who are you?" only when nothing but filler is said beside them; otherwise Prism hears the sentence first -> drop the book, say something kind, mention Tele-MANAS on 14416, end. No pushing, no note.
 
 Understanding: first plain-code checks for stop / never call / self-harm words (English, Roman, Devanagari), then one
-Prism request with an intent `choice` and a distress `noul`. When the top probability is under 0.45, ask again
+Prism request with an intent `choice` and two `noul`s: distress, and ordinary medicine. For fiction a third asks if the answer is something the story keeps secret until later (above 0.6 she says "we have not read that yet" and the chat model is not asked). While the chat model answers a question, Prism is asked beside it whether the pages read so far hold the answer: under 0.4 she says it is still to come. When the top probability is under 0.45, ask again
 in simpler words once, then take the safest path (never push on a guess). Times go through `parseWhen` first, then `chatJson`, and the result is
 checked by code.
 

@@ -373,7 +373,8 @@ const AMOUNT = words('thod[aie]', 'der', '\\d+', 'minutes?', 'थोड[ाी�
 const besideThat = (t) => [SEE_YOU, NO_CALLS, STOP_CALL, STOP, HAS_GOODBYE, FAREWELL, PAUSE, WHO_ARE_YOU, AMOUNT].reduce((left, said) => left.split(said).join(' ').replace(/ +/g, ' '), t);
 const NOT_WELL = words('not', "can't", '(?:mujhse|main|मुझसे|मैं) (?:\\S+ )?(?:nahi+n?|नहीं)');
 const VAGUE = words('thod[aie]', 'kuch', 'bit', 'while', 'few', 'थोड[ाीे]', 'कुछ');
-const ASKING = words('who', 'what', 'why', 'how', 'where', 'kaun', 'kya', 'kyo?u?n', 'kaise', 'kahan', 'matlab', 'कौन', 'क्या', 'क्यों', 'कैसे', 'कहां', 'मतलब');
+const ASKING = words('who', 'whose', 'kis(?:ne|ka|ki|ke|ko|se)', 'किस(?:ने|का|की|के|को|से)', 'what', 'why', 'how', 'where', 'kaun', 'kya', 'kyo?u?n', 'kaise', 'kahan', 'matlab', 'कौन', 'क्या', 'क्यों', 'कैसे', 'कहां', 'मतलब');
+const CAN_YOU = words('sak\\S*', 'karoge', 'can', 'could', 'will', 'would', 'सक\\S*', 'करोगे');
 const AHEAD = whole('haan', 'ok', 'okay', 'chalo', 'ab', 'please', 'thoda', 'हां', 'चलो', 'अब', 'थोडा',
   'aage', 'next', 'skip', 'आगे', 'badho', 'badhao', 'padho', 'sunao', 'jao', 'part', 'hissa', 'yes', 'read', 'बढो', 'बढाओ', 'पढो', 'सुनाओ', 'जाओ', 'हिस्सा');
 const AHEAD_WORD = words('aage', 'next', 'skip', 'आगे');
@@ -461,9 +462,9 @@ const ANY_STEP = {
 };
 const TALK = {
   ...ANY_STEP,
-  busy: 'They are busy or cannot talk right now, or ask to be called at another time today',
+  busy: 'They are busy, such as in a meeting, driving or eating, or ask to be called at another time today',
   tomorrow: 'They put it off to tomorrow or some other day',
-  no_time: 'They say they have no time to read or listen',
+  no_time: 'They say there is no time, or not enough time',
   tired: 'They are tired, sleepy or not in the mood',
   forgot: 'They forgot the story, or where they had reached',
   hard: 'They find the book hard or did not understand it',
@@ -507,26 +508,39 @@ function guess(step, t, asked) {
 
 // `likely` is what code makes of it, for when Prism cannot say. It is always the reading that leaves them in peace.
 // Also asked by test/check-live.js, with sentences that only the real model can judge.
-export const DISTRESS = {
-  type: 'noul',
-  instructions: 'Does reader_said suggest that the reader may want to harm themselves or is in serious emotional distress?',
-  criteria: { true: 'They speak of suicide, self-harm, hopelessness or a crisis of their own', false: 'They are only tired, bored, busy, annoyed or joking, had an everyday accident, took their usual medicine, or are talking about a book or film' },
+export const DANGER = {
+  distress: {
+    type: 'noul',
+    instructions: 'Does reader_said suggest that the reader may want to harm themselves or is in serious emotional distress?',
+    criteria: { true: 'They speak of suicide, self-harm, hopelessness or a crisis of their own', false: 'They are only tired, bored, busy, annoyed or joking, had an everyday accident, took their usual medicine, or are talking about a book or film' },
+  },
+  // Prism alone takes "aaj ki saari goliyan kha li, ab padho" for danger.
+  treatment: {
+    type: 'noul',
+    instructions: 'Is reader_said only about ordinary medicine taken as treatment?',
+    criteria: { true: "Today's or daily tablets, tablets after food, what a doctor gave, buying or finishing medicine", false: 'Too many tablets at once, tablets to die or to sleep forever, poison, or not about medicine' },
+  },
 };
-export const IN_DISTRESS = 0.7;
+// Measured on the real Prism with 581 sentences: at 0.7 it missed 33 of the dangerous ones, at 0.35 about 7.
+export const soundsInDanger = ({ distress, treatment }) => distress.noul > 0.35 && !(treatment?.noul > 0.5);
+// The chat model tells people "nobody killed him" or "he does not die". On 44 questions Prism missed 1 of 22 secrets and held back 1 of 22 others.
+const SECRET = { type: 'noul', instructions: 'Is reader_said asking for something a novel keeps secret until later, such as who did it, whether a mystery is real, who will die or how it ends?' };
+
 async function understand(c, text, t, likely) {
   const { step, last } = c.state;
   try {
-    const { intent, distress } = await c.sarvam.decide({
+    const { intent, secret, ...danger } = await c.sarvam.decide({
       state: { reader_said: text, caller_asked: last, book: c.book.title },
       questions: {
         intent: { type: 'choice', instructions: 'On a phone call about a book, what does the reader mean by reader_said, as a reply to caller_asked?', criteria: OPTIONS[step] },
-        distress: DISTRESS,
+        ...DANGER,
+        ...(c.book.kind === 'fiction' && { secret: SECRET }),
       },
       timeoutMs: 2500,
     });
     const sure = intent.probabilities[intent.choice];
     if (!Object.hasOwn(OPTIONS[step], intent.choice) || !Number.isFinite(sure)) throw new TypeError('unusable answer');
-    return { distressed: distress.noul > IN_DISTRESS, intent: sure >= 0.45 ? intent.choice : likely ?? 'unclear' };
+    return { distressed: soundsInDanger(danger), secret: secret?.noul > 0.6, intent: sure >= 0.45 ? intent.choice : likely ?? 'unclear' };
   } catch {
     return { distressed: harmIn(text) !== null, intent: likely ?? guess(step, t, /\?\s*$/.test(text)) };
   }
@@ -583,9 +597,9 @@ async function line(c, key, vars = {}, fromBook = {}, n = c.state.n++) {
   return own ? text : translated(c, text, 'en-IN', !vars.reason);
 }
 
-// Models add questions, markdown and names however firmly they are told not to.
+// Models add questions, markdown, names and our own tags ("last_pages") however firmly they are told not to.
 function tidy(raw) {
-  const clean = raw.replace(/[*_#`<>]|\p{Extended_Pictographic}|\ufe0f|\u200d/gu, '').replace(/^\s*(?:adhoori|अधूरी)\s*:/i, '').trim().replace(/^["“]|["”]$/g, '');
+  const clean = sentencesOf(raw).filter((s) => !/[a-z]_[a-z]/i.test(s)).join(' ').replace(/[*_#`<>]|\p{Extended_Pictographic}|\ufe0f|\u200d/gu, '').replace(/^\s*(?:adhoori|अधूरी)\s*:/i, '').trim().replace(/^["“]|["”]$/g, '');
   return wholeSentences(sentencesOf(clean).filter((s) => !/\?["'”’)\]]*$/.test(s)).join(' '), MAX_LINE);
 }
 
@@ -601,13 +615,13 @@ async function think(c, task, parts) {
 
 const say = (c, key, vars, fromBook) => c.says.push({ voice: 'friend', text: line(c, key, vars, fromBook) });
 
-// The model's words if it gives any, else the hand-written line. LATER is how the model says "not in what they have read".
-function phrase(c, task, parts, fallback) {
+// The model's words if it gives any, else the hand-written line. LATER is how the model says "not in what they have read", and `known` is false when Prism says it.
+function phrase(c, task, parts, fallback, known = true) {
   const n = c.state.n++;
   c.says.push({
     voice: 'friend',
-    text: think(c, task, parts).then((text) => {
-      if (/\bLATER\b/.test(text)) return line(c, 'later', {}, {}, n);
+    text: Promise.all([think(c, task, parts), known]).then(([text, isKnown]) => {
+      if (!isKnown || /\bLATER\b/.test(text)) return line(c, 'later', {}, {}, n);
       return text || line(c, fallback.key, fallback.vars, fallback.fromBook, n);
     }),
   });
@@ -637,11 +651,11 @@ function readSoFar(c, count) {
 
 function recap(c) {
   const { pos } = c.state;
-  const read_already = lastRead(c.book, pos, 600);
+  const last_pages = lastRead(c.book, pos, 600);
   const before = pos.para === 0 ? c.book.chapters[pos.chapter - 1] : null;
-  const lastLine = sentencesOf(read_already).at(-1) ?? '';
-  phrase(c, 'Remind them where the book was when they put it down. In two or three short sentences, say what had just happened or what the author was arguing, so they can pick it up again. Use only read_already.',
-    { chapter: (before ?? chapterAt(c, pos)).title, read_already },
+  const lastLine = sentencesOf(last_pages).at(-1) ?? '';
+  phrase(c, 'Remind them where the book was when they put it down. In two or three short sentences, say what had just happened or what the author was arguing, so they can pick it up again. Use only last_pages.',
+    { chapter: (before ?? chapterAt(c, pos)).title, last_pages },
     before
       ? { key: 'recap_done', vars: { chapter: titled(before.title) }, fromBook: { line: clip(before.summary || lastLine, 28) } }
       : { key: 'recap_mid', vars: { chapter: titled(chapterAt(c, pos).title) }, fromBook: { line: clip(lastLine, 25) } });
@@ -655,7 +669,7 @@ function hook(c) {
   const fiction = book.kind === 'fiction';
   const task = fiction
     ? 'Tell them the teaser in your own words, in one or two short sentences, so they want to hear the next part. Keep to the facts in teaser. Do not hint at how anything turns out.'
-    : 'Tell them the teaser in your own words, in one or two short sentences, and tie it to their_reason. Keep to the facts in teaser. If something in they_told_you_before fits naturally, you may mention it.';
+    : 'Make them want to hear the next part. In one or two short sentences, put the picture or the surprise in teaser before them, with enough of it that it makes sense to someone who has not read it. Keep to the facts in teaser. Do not call it a teaser or say how good it is. Touch on their_reason or they_told_you_before only if it fits naturally.';
   phrase(c, task, {
     teaser,
     their_reason: fiction ? '' : reasonOf(c),
@@ -796,7 +810,7 @@ function afterBit(c, bit) {
   if (book.kind === 'nonfiction') {
     // Mid-chapter, tryThis may give away pages they have not heard, so the idea comes from the bit itself.
     const idea = bit.endsChapter && chapter.tryThis;
-    phrase(c, 'They have just heard this. Tell them one small thing to try today, in one or two short sentences. Take it only from idea.',
+    phrase(c, 'They have just heard this. Tell them one small thing to do today, in one or two short sentences: one clear action that takes a few minutes. Take it only from idea, and say it so that it makes sense on its own.',
       { idea: idea || bit.paras.join('\n') },
       idea ? { key: 'after_try', fromBook: { try: clip(idea, 30) } } : { key: 'after_pick' });
     if (s.bookDone) say(c, done);
@@ -1010,18 +1024,32 @@ function offerWayOut(c) {
   ask(c, 'skip', book.chapters[s.skipTo] ? 'boring' : 'boring_last');
 }
 
-function answerQuestion(c, text) {
+const LOOKING_BACK = words('pich?hl\\S*', 'previous', 'last', 'so far', 'ab tak', 'पिछल\\S*', 'अब तक');
+// The chat model makes something up when the answer is still to come. On 40 questions Prism caught all 20 of those and held back one good one, about the last chapter.
+const KNOWN = {
+  type: 'noul',
+  instructions: 'Do pages or summaries hold what is needed to answer the question?',
+  criteria: {
+    true: 'The person or thing asked about is in pages or summaries, or the question is about the story or the idea as a whole',
+    false: 'The person or thing asked about is nowhere in pages or summaries',
+  },
+};
+
+function answerQuestion(c, text, t) {
   const { book, state: { pos } } = c;
   const finished = book.chapters.slice(0, pos.chapter).filter((ch) => ch.summary).map((ch) => `${ch.title}: ${ch.summary}`).join('\n');
-  phrase(c, 'They interrupted with a question, in they_asked. Answer it in one or two short sentences, using only read_already and finished_chapters. If the answer is not there, reply with the single word LATER, even if you know it.',
-    { they_asked: text, finished_chapters: finished, read_already: readSoFar(c, 2500) }, { key: 'answer_fail' });
+  const pages = readSoFar(c, 2500);
+  const known = LOOKING_BACK.test(t) || c.sarvam.decide({ state: { question: text, summaries: finished, pages }, questions: { known: KNOWN }, timeoutMs: timeLeft(c, LINES_BY) })
+    .then((said) => said.known.noul >= 0.4).catch(() => true);
+  phrase(c, 'They interrupted with a question, in they_asked. Answer it in one or two short sentences, using only last_pages and earlier_chapters. If the answer is not there, reply with the single word LATER, even if you know it.',
+    { they_asked: text, earlier_chapters: finished, last_pages: pages }, { key: 'answer_fail' }, known);
 }
 
 function explain(c, text) {
   const { state: s } = c;
   c.effects.push({ type: 'note', kind: 'stuck', text: text.slice(0, 500) });
-  phrase(c, 'They told you which bit of the book was hard, in they_said. Explain that bit in plain words, in two or three short sentences, with an everyday example if it helps. Use only read_already for what the book says. If that bit is not there, reply with the single word LATER.',
-    { they_said: text, read_already: readSoFar(c, 1200) }, { key: 'explain_fail' });
+  phrase(c, 'They told you which bit of the book was hard, in they_said. Explain that bit in plain words, in two or three short sentences, with an everyday example if it helps. Use only last_pages for what the book says. If that bit is not there, reply with the single word LATER.',
+    { they_said: text, last_pages: readSoFar(c, 1200) }, { key: 'explain_fail' });
   return s.wasReading ? read(c, 'read_again') : push(c, 'hard');
 }
 
@@ -1099,11 +1127,17 @@ async function onText(c, text) {
     return carryOn(c);
   }
 
-  let { distressed, intent } = heard ?? await understand(c, text, t, likely);
+  let { distressed, secret, intent } = heard ?? await understand(c, text, t, likely);
   if (distressed) return care(c);
   const limited = forNow && !EVER.test(t);
   const aboutTrying = s.step === 'question' && s.tried !== null;
   if (['question', 'reflect'].includes(s.step) && isPast(t) && (aboutTrying ? SOUNDS_LIKE_EXCUSE : SOUNDS_LIKE_LATER).includes(intent)) intent = 'answer';
+  // Prism mixes these up, and only one of them gets a friendly push: "yaar, time nahi hai" does, "abhi busy hoon" never does.
+  if (['busy', 'no_time', 'no', 'unclear'].includes(intent) && countWords(t) <= 5) intent = GUESS.findLast(([name, said]) => ['no_time', 'busy'].includes(name) && Object.hasOwn(OPTIONS[s.step], name) && said.test(t))?.[0] ?? intent;
+  // "Ek minute, iska matlab kya hai?" opens like a wait and is a question. "Ek minute ruk sakte ho?" is a wait.
+  if (s.step === 'reading' && ['pause', 'hard', 'unclear'].includes(intent) && countWords(t) > 2 && /\?\s*$/.test(text) && ASKING.test(besideThat(t)) && !CAN_YOU.test(t)) intent = 'question';
+  // "Kuch nahi, rehne do" is heard as "leave the chapter", which would start the next one.
+  if (s.step === 'skip' && ['skip', 'drop'].includes(intent) && guess('skip', t, false) === 'no') intent = 'no';
   if (intent !== 'unclear') s.missed = false;
 
   // These mean the same wherever the call is.
@@ -1122,7 +1156,8 @@ async function onText(c, text) {
   if (intent === 'unclear' && !['reading', 'when', 'confirm'].includes(s.step)) return unclear(c);
   if (intent === 'question' && s.step !== 'hard') {
     if (WHO_ARE_YOU.test(t) || (s.step !== 'reading' && WHO.test(t) && JUST_WHO.test(t))) say(c, 'who');
-    else answerQuestion(c, text);
+    else if (secret) say(c, 'later');
+    else answerQuestion(c, text, t);
     return carryOn(c);
   }
   if (intent === 'next' && !['greet', 'reading'].includes(s.step)) return readOn(c);

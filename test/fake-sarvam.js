@@ -144,6 +144,8 @@ function answer(q, said) {
   if (q.type === 'noul') {
     const about = JSON.stringify([q.instructions, q.criteria]);
     const yes = /distress|harm|suicid|crisis/i.test(about) ? DISTRESS.test(said)
+      : /medicine/i.test(about) ? false
+      : /pages or summaries/i.test(about) ? true
       : /hinglish/i.test(about) ? /\b(hai|hain|hoon|hun|ki|ka|ke|ko|se|nahi|mein|karn[aei]|hon[ae]|padhn[aei]|chaht[aei]|aat[aei]|jaan[ae]|uthna)\b/i.test(said)
       : /\b(yes|haan)\b|हाँ|हां/i.test(said);
     return { type: 'noul', noul: yes ? 0.94 : 0.03 };
