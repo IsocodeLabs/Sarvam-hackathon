@@ -44,18 +44,33 @@ is reading, and a one-line teaser of the chapter you are on.
 If someone sounds in danger, it drops the book, gives the Tele-MANAS helpline (14416) with a button to call it, and stops calling.
 Words that may only be an accident, a medicine or a joke are judged by Sarvam Prism, and count as danger if it does not answer.
 
-## How it uses Sarvam
+## How it uses Sarvam & Groq (V2 Architecture)
 
-| Product | Job |
+**Sarvam = Senses, Voice & Language Delivery | Groq = The Entire Brain**
+
+| Provider / Product | Job |
 |---|---|
-| Saaras v4 | Hears you, including mixed Hindi and English |
-| Sarvam Prism | Decides what you meant: free, busy, an excuse, a question, or in distress. Also tells when the answer to your question is still to come in the book, so she never spoils it or makes one up |
-| Sarvam 105B (conversations) | Words the recap and short replies, using only the pages before your place and that teaser |
-| Sarvam 105B | Writes chapter hooks for uploaded books, checked against the book's own words |
-| Bulbul v4 Flash | Speaks and reads the book, streamed |
-| Document AI | Reads uploaded pages and scans |
-| Translate | Carries the caller's own lines into other languages |
-| Transliterate | Turns a reason typed as "subah jaldi uthna hai" into Hindi letters, so the Hindi voice can read it |
+| **Sarvam Saaras v4 (STT)** | Hears you on calls, voice dictation on feedback/journal boxes, and discovery chat |
+| **Sarvam Bulbul v4 Flash (TTS)** | Speaks as **Riya** (companion) and reads books aloud (streamed AAC) |
+| **Sarvam Vision (Document AI)** | Reads uploaded PDFs (20 pages/batch) and page photos (`/doc-ai/v1/job/parse`) |
+| **Sarvam Mayura v1 (Translate)** | Carries caller lines into the 9 non-Hindi/English Indian languages |
+| **Sarvam Transliterate** | Turns Roman Hindi reasons (e.g., `"subah jaldi uthna hai"`) into Devanagari for natural TTS |
+| **Groq `openai/gpt-oss-20b`** | Fast intent classification, fiction spoiler checks, and tap-to-ask grounded answers |
+| **Groq `openai/gpt-oss-safeguard-20b`** | Dedicated secondary safety check on ambiguous distress/self-harm phrases |
+| **Groq `qwen/qwen3.8-27b`** | Riya's live call phrasing and optional pre-read discovery chat (text or voice) |
+| **Groq `openai/gpt-oss-120b`** | Smart bit cut + bridge + cliffhanger framing (`N+1` prefetched), chapter hooks, tailored post-bit feedback, living journal proposals & single-entry merge, and pattern insights |
+
+All Groq calls go through a 4-model failover router (`server/groq.js`) with per-model cooldowns, `retry-after` handling, token-usage tracking (`aiUsage` table, `GET /api/ai/usage`), and hand-written fallbacks so rate limits never break a call.
+
+## New in V2 (Adhoori × Riya)
+
+- **Riya mascot & USP:** Riya (curious, reading, cheering, ringing moods) welcomes readers on Home, calls them back, and celebrates unlocks.
+- **Smart spoiler-safe bit bookends:** Author's prose stays 100% verbatim while Riya wraps each bit with a natural paragraph cut, opening *Catch Up* bridge, and closing *Coming Up* cliffhanger (prefetched `N+1` and cached).
+- **Fresh books & optional discovery chat:** Start brand-new from page 1 or resume where you stopped; *"why"* is optional, with a text/voice pre-read chat with Riya to discover your reason.
+- **Tailored feedback, voice dictation & living journal:** Post-bit feedback tied to that bit, mic dictation (Saaras v4), one-tap chapter discussion calls, and AI journal proposals that merge into **one entry per bit** when both call and feedback occur.
+- **Call logs & missed-call notifications:** Track every call and missed call with its reason, unread nav badge, and Home missed-call banner.
+- **Per-book settings & Google Calendar OAuth 2.0:** Plug-and-play `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` auto-sync for scheduled calls and promised callbacks. *(Demo mode: enabled for added Google test users while OAuth verification is pending.)*
+- **Visual progress & gamification:** SVG donut progress charts, 7 unlockable profile badges, 1-minute *Rescue Bits* after 2+ days away, tap-to-ask paragraphs, and daily cached pattern insights.
 
 ## How it looks, and why
 
@@ -97,8 +112,9 @@ For the real thing, copy `.env.example` to `.env`, add your key from the
 npm start
 ```
 
-Open http://localhost:3000. If another program uses that port, set `PORT` in `.env`. `npm test` runs the tests. `npm run check:live`
-makes tiny real calls to each Sarvam product, about ₹1 in all.
+- **Google Calendar setup:** Create an OAuth 2.0 Web Client in Google Cloud Console with the Google Calendar API enabled, add redirect URI `http://localhost:3000/api/integrations/google/callback` (or your HTTPS URL), add judge/demo Gmail accounts under **OAuth consent screen → Test users**, and set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` in `.env`.
+
+Open http://localhost:3000. If another program uses that port, set `PORT` in `.env`. `npm test` runs the offline test suite. `npm run check:live` makes tiny real calls to verify each live product.
 
 A call with one 3-minute reading costs about ₹6 to ₹9 before GST by Sarvam's price list, almost all of it speech. `DAILY_SPEND_CAP_INR`
 in `.env` stops new voice work once the day's estimate reaches it, one reader can use at most a quarter of it, and one
