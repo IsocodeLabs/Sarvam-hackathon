@@ -235,7 +235,8 @@ async function render(moveFocus = true) {
   const saved = leaving?.();
   leaving = null;
   if (moveFocus && toastBox.querySelector('button:not(.stays)')) closeToast(); // an Undo belongs to the screen it was made on
-  let [name, step = ''] = location.hash.replace(/^#\/?/, '').split('/');
+  let [rawName, step = ''] = location.hash.replace(/^#\/?/, '').split('/');
+  let name = rawName.split('?')[0];
   if (!Object.hasOwn(SCREENS, name)) name = 'start';
   for (const a of nav.querySelectorAll('a')) {
     if (a.getAttribute('href') === `#/${name}`) a.setAttribute('aria-current', 'page');
@@ -663,7 +664,8 @@ async function read() {
       h('p', { class: 'lead' }, 'Pick up one you left, or start another.'),
       link('My books', '#/books', 'btn primary'))];
   }
-  const { bit, finished, image, hook, progress } = await api(`/userbooks/${book.id}/bit`);
+  const isRescue = new URLSearchParams(location.hash.split('?')[1] || '').get('rescue') === '1';
+  const { bit, finished, image, hook, frame = {}, offerRescue = false, progress } = await api(`/userbooks/${book.id}/bit${isRescue ? '?rescue=1' : ''}`);
   if (finished) return finishedBook(book);
 
   main.dataset.place = placeOf(book.id, bit);
@@ -693,6 +695,42 @@ async function read() {
     }),
   });
 
+  // Tap any paragraph to ask Riya a spoiler-safe question about that exact line.
+  let activeAsk = null;
+  text.addEventListener('click', (ev) => {
+    const p = ev.target.closest('p');
+    if (!p || !text.contains(p)) return;
+    if (activeAsk) activeAsk.remove();
+    const qInput = h('input', { type: 'text', maxlength: 250, placeholder: 'Ask Riya about this paragraph…' });
+    const ans = h('p', { class: 'ask-reply' });
+    const sendBtn = button('Ask Riya', {
+      class: 'btn primary',
+      onclick: () => act(sendBtn, async () => {
+        if (!qInput.value.trim()) return;
+        const { answer } = await api(`/userbooks/${book.id}/ask`, { method: 'POST', body: { passage: p.textContent, question: qInput.value.trim() } });
+        ans.textContent = answer;
+      }),
+    });
+    const pop = h('div', { class: 'tap-ask' },
+      h('div', { class: 'tap-ask-head' }, riyaAvatar('curious', 'sm'), h('strong', null, 'Ask Riya (no spoilers)'), button('Close', { class: 'btn quiet', onclick: () => { pop.remove(); activeAsk = null; } })),
+      h('div', { class: 'tap-ask-row' }, qInput, sendBtn),
+      ans);
+    p.after(pop);
+    activeAsk = pop;
+    qInput.focus();
+  });
+
+  const bridgeCard = frame?.bridge && h('aside', { class: 'riya-bookend glass' },
+    riyaAvatar('reading', 'sm'),
+    h('div', null, h('p', { class: 'label' }, 'Riya · Catch up'), h('p', null, frame.bridge)));
+  const cliffCard = frame?.cliffhanger && h('aside', { class: 'riya-bookend cliff glass' },
+    riyaAvatar('curious', 'sm'),
+    h('div', null, h('p', { class: 'label' }, 'Riya · Coming up next'), h('p', null, frame.cliffhanger)));
+  const rescueBar = offerRescue && h('div', { class: 'notice glass rescue-bar' },
+    riyaAvatar('cheering', 'sm'),
+    h('p', null, 'Been a couple of days? Want a gentle 1-minute comeback bit instead of the full 3 minutes?'),
+    button('Just 60 seconds', { class: 'btn', onclick: () => { location.hash = '#/read?rescue=1'; } }));
+
   return [
     me.dropNotice && h('div', { class: 'notice panel glass' },
       h('p', null, me.dropNotice),
@@ -703,6 +741,7 @@ async function read() {
           main.querySelector('h1').focus({ preventScroll: true });
         }),
       })),
+    rescueBar,
     h('div', { class: 'read' },
       h('div', { class: 'side' },
         h('section', { class: 'chapter panel glass' },
@@ -710,17 +749,19 @@ async function read() {
           h('p', { class: 'label' }, chapterLabel(book, bit)),
           heading(bit.chapterTitle, book.language),
           book.lastReadAt && book.daysAway >= 2
-            ? h('p', { class: 'hook lead' }, 'Good to see you. You stopped here. Shall we go on?')
+            ? h('p', { class: 'hook lead' }, 'Riya is glad to see you back. You stopped right here—ready to dive in?')
             : hook && h('p', { class: 'hook lead' }, hook),
           h('progress', { class: 'progress', max: 100, value: progress.percent, 'aria-label': 'Read so far' }),
           h('p', { class: 'meta' }, `${percentRead(progress.percent)}, ${about(progress.minutesLeft)} left in the book`),
           !voiceOff()
-            ? h('div', { class: 'actions' }, listen.button, button('Call me now', { onclick: () => callNow(book.id) }, icon('phone')))
+            ? h('div', { class: 'actions' }, listen.button, button('Call Riya now', { onclick: () => callNow(book.id) }, icon('phone')))
             : h('p', { class: 'hint' }, voiceOff()),
           listen.status)),
       h('article', { class: 'sheet' },
-        h('p', { class: 'label' }, `Your next bit, ${bitTime(bit)}`),
+        bridgeCard,
+        h('p', { class: 'label' }, `${isRescue ? '1-minute rescue bit' : 'Your next bit'}, ${bitTime(bit)} · Tap any paragraph to ask Riya`),
         text,
+        cliffCard,
         done),
       nextCallRow()),
   ];

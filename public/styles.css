@@ -308,3 +308,16 @@ h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
 .pill { display: inline-block; padding: 2px 8px; border-radius: var(--r-pill); font-size: 0.75rem; font-weight: 600; background: var(--line); color: var(--fg); }
 .pill-missed { background: var(--error); color: var(--on-error); }
 .pill-ended { background: var(--accent-soft); color: var(--accent-text); }
+
+/* ---- Riya bookends, rescue bar, tap-to-ask ---- */
+.riya-bookend { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; padding: 12px 16px; border-radius: var(--r-md); }
+.riya-bookend.cliff { margin: 20px 0 18px; border-color: var(--accent); background: var(--accent-soft); }
+.rescue-bar { border-color: var(--accent); }
+.book-text p { cursor: pointer; border-radius: var(--r-sm); transition: background var(--t); }
+.book-text p:hover { background: var(--accent-soft); }
+.tap-ask { margin: 10px 0 16px; padding: 14px; border: 1px solid var(--edge); border-radius: var(--r-md); background: var(--solid); box-shadow: var(--e1); }
+.tap-ask-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.tap-ask-head strong { flex: 1; }
+.tap-ask-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.tap-ask-row input { flex: 1 1 200px; }
+.ask-reply:not(:empty) { margin-top: 10px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--accent-soft); font-size: 0.95rem; }

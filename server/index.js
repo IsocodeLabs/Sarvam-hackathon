@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, nextBit, progress } from './books.js';
+import { answerPassageQuestion, getFramedBit, prefetchNextBit } from './bits-ai.js';
 import { harmIn, mustHear, startCall, takeTurn } from './call.js';
 import { openDb, userBookOut, userOut } from './db.js';
 import { enrichChapter, fallbackEnrichment, pickChapter } from './enrich.js';
@@ -848,13 +849,37 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       return { userBook: userBookOut(ownUserBook(user, id)) };
     },
 
-    'GET /api/userbooks/:id/bit'({ user, id }) {
+    async 'GET /api/userbooks/:id/bit'({ user, id, query }) {
       const userBook = ownUserBook(user, id);
       const book = db.book(userBook.bookId);
-      const bit = nextBit(book, userBook, userBook.bitWords);
-      if (!bit) return { finished: true, partial: book.partial ?? null };
+      const isRescue = query.get('rescue') === '1';
+      const today = localParts(now(), user.tz).date;
+      const daysAway = userBook.lastReadAt ? Math.round((Date.parse(today) - Date.parse(localParts(userBook.lastReadAt, user.tz).date)) / DAY) : 0;
+      const framed = await getFramedBit({
+        db, book, position: userBook, targetWords: userBook.bitWords,
+        ownerId: user.id, isRescue, brain: useGroq() ? groq : null, now,
+      });
+      if (!framed) return { finished: true, partial: book.partial ?? null };
+      const { bit, frame } = framed;
+      if (useGroq() && !bit.endsBook && !isRescue) {
+        prefetchNextBit({ db, book, afterPosition: bit.to, targetWords: userBook.bitWords, ownerId: user.id, brain: groq, now });
+      }
       const { image, hook, tryThis, askThis } = book.chapters[bit.chapter];
-      return { bit, image, hook, progress: progress(book, userBook), tryThis, askThis };
+      return { bit, image, hook, frame, offerRescue: daysAway >= 2 && !isRescue, progress: progress(book, userBook), tryThis, askThis };
+    },
+
+    async 'POST /api/userbooks/:id/ask'({ req, user, id }) {
+      const { passage, question } = await readJson(req);
+      const userBook = ownUserBook(user, id);
+      const book = db.book(userBook.bookId);
+      const cleanQ = cleanText(question, 300, 'Keep your question under 300 characters.');
+      need(cleanQ, 'Ask a short question first.');
+      kindWords(cleanQ);
+      const answer = await answerPassageQuestion({
+        book, position: userBook, passage: String(passage ?? '').slice(0, 800), question: cleanQ,
+        brain: useGroq() ? groq : null,
+      });
+      return { answer };
     },
 
     async 'POST /api/userbooks/:id/finish'({ req, user, id }) {
