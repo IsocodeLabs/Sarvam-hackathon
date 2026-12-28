@@ -313,7 +313,18 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       reason: missedRow.reason || (missedRow.kind === 'reminder' ? 'Missed-call reminder from Riya' : missedRow.kind === 'promise' ? 'Callback you asked Riya for' : 'Daily reading call'),
       at: missedRow.endedAt || missedRow.rungAt,
     };
-    return { user, books, nextCallAt: nextCallAt(db, userId, now()), dropNotice: user.dropNotice, voiceOff: voiceOff(user), unseenMissed, latestMissed };
+    const journalCount = db.get("SELECT count(*) AS n FROM journal WHERE userId = ? AND status != 'dismissed'", userId)?.n ?? 0;
+    const pendingJournalCount = db.get("SELECT count(*) AS n FROM journal WHERE userId = ? AND status = 'proposed'", userId)?.n ?? 0;
+    const latestJournalRow = db.get(`SELECT j.id, j.userBookId, j.text, j.status, j.version, j.updatedFrom, j.updatedAt, ub.bookId
+      FROM journal j JOIN userBooks ub ON ub.id = j.userBookId
+      WHERE j.userId = ? AND j.status != 'dismissed' ORDER BY j.updatedAt DESC LIMIT 1`, userId);
+    const latestJournal = latestJournalRow && {
+      id: latestJournalRow.id, userBookId: latestJournalRow.userBookId,
+      bookTitle: db.cover(latestJournalRow.bookId).title,
+      text: latestJournalRow.text, status: latestJournalRow.status,
+      version: latestJournalRow.version, updatedFrom: latestJournalRow.updatedFrom, updatedAt: latestJournalRow.updatedAt,
+    };
+    return { user, books, nextCallAt: nextCallAt(db, userId, now()), dropNotice: user.dropNotice, voiceOff: voiceOff(user), unseenMissed, latestMissed, journalCount, pendingJournalCount, latestJournal };
   }
 
   // --- reading ---
@@ -1126,6 +1137,22 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         ? db.all(`SELECT j.*, ub.bookId FROM journal j JOIN userBooks ub ON ub.id = j.userBookId WHERE j.userId = ? AND j.userBookId = ? AND j.status != 'dismissed' ORDER BY j.updatedAt DESC`, user.id, ubId)
         : db.all(`SELECT j.*, ub.bookId FROM journal j JOIN userBooks ub ON ub.id = j.userBookId WHERE j.userId = ? AND j.status != 'dismissed' ORDER BY j.updatedAt DESC LIMIT 50`, user.id);
       return { entries: rows.map(({ bookId, ...r }) => ({ ...r, bookTitle: db.cover(bookId).title })) };
+    },
+
+    async 'POST /api/journal'({ req, user }) {
+      const { userBookId, text } = await readJson(req);
+      need(typeof userBookId === 'string', 'Pick a book for this entry.');
+      const userBook = ownUserBook(user, userBookId);
+      const clean = cleanText(text, 1500, 'Keep journal entry under 1500 characters.');
+      need(clean, 'Write or dictate something first.');
+      kindWords(clean);
+      const id = randomUUID();
+      const at = now();
+      const bitKey = `manual.${at}.${id.slice(0, 6)}`;
+      db.run(`INSERT INTO journal (id, userId, userBookId, bitKey, callId, text, status, version, updatedFrom, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, NULL, ?, 'saved', 1, 'manual', ?, ?)`, id, user.id, userBook.id, bitKey, clean, at, at);
+      const row = db.get('SELECT * FROM journal WHERE id = ?', id);
+      return { entry: { ...row, bookTitle: db.cover(userBook.bookId).title } };
     },
 
     async 'PATCH /api/journal/:id'({ req, user, id }) {

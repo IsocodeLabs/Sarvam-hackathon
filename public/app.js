@@ -247,6 +247,10 @@ async function render(moveFocus = true) {
       a.querySelector('.nav-badge')?.remove();
       if (me?.unseenMissed > 0) a.append(h('span', { class: 'nav-badge', 'aria-label': `${me.unseenMissed} missed` }, String(me.unseenMissed)));
     }
+    if (a.getAttribute('href') === '#/journal') {
+      a.querySelector('.nav-badge')?.remove();
+      if (me?.pendingJournalCount > 0) a.append(h('span', { class: 'nav-badge journal-badge', 'aria-label': `${me.pendingJournalCount} draft proposals` }, String(me.pendingJournalCount)));
+    }
   }
   const slow = setTimeout(() => {
     // Redrawing the same screen keeps the old one until the new one is ready.
@@ -267,7 +271,7 @@ async function render(moveFocus = true) {
   }
   clearTimeout(slow);
   if (id !== renderId || !nodes) return;
-  nav.hidden = !me || name === 'start';
+  nav.hidden = !me || (name === 'start' && !me.books?.length && !me.journalCount);
   keepDraft();
   document.body.dataset.screen = step ? `${name}-${step}` : name;
   show(nodes, moveFocus);
@@ -353,6 +357,23 @@ function missedBanner() {
       button('Dismiss', { class: 'btn quiet', onclick: () => dismiss() })));
 }
 
+function journalHomeCard() {
+  if (!me?.books?.length && !me?.journalCount) return null;
+  const latest = me.latestJournal;
+  const count = me.journalCount || 0;
+  const pending = me.pendingJournalCount || 0;
+  const snippet = latest ? (latest.text.length > 130 ? `${latest.text.slice(0, 130).trim()}…` : latest.text) : '';
+  return h('div', { class: 'journal-home-card glass' },
+    riyaAvatar('reading', 'sm'),
+    h('div', { class: 'journal-home-body' },
+      h('p', { class: 'label' }, `Book journal · ${count} ${count === 1 ? 'entry' : 'entries'}${pending ? ` · ${pending} draft${pending === 1 ? '' : 's'} to review` : ''}`),
+      latest
+        ? h('p', { class: 'journal-home-snippet' }, h('strong', null, `${latest.bookTitle}: `), snippet)
+        : h('p', { class: 'soft' }, 'Your reflections from reading bits and calls with Riya live here.')),
+    h('div', { class: 'row-actions' },
+      link(pending ? `Review drafts (${pending})` : 'Open journal', pending ? '#/journal?status=proposed' : '#/journal', pending ? 'btn primary' : 'btn')));
+}
+
 async function pickBook() {
   draft = {};
   const library = await api('/library');
@@ -368,6 +389,7 @@ async function pickBook() {
           ? `Riya saved your spot in ${active.title}. Ready for 3 minutes?`
           : 'Pick a book you paused — or start a brand-new one. Riya calls, recaps, and reads with you.')),
       active && !voiceOff() && button('Call Riya now', { class: 'btn primary', onclick: () => callNow(active.id, { space: 'home', reason: 'Quick call from Home' }) }, icon('phone'))),
+    journalHomeCard(),
     h('h1', { tabindex: '-1' }, 'Books you start, ', h('u', null, 'actually finished.')),
     h('p', { class: 'lead' }, 'Start fresh or pick up where you stopped. Read or listen 3 minutes at a time with Riya.'),
     h('div', { class: 'shelf' },
@@ -838,6 +860,7 @@ async function read() {
           h('progress', { class: 'book-banner-progress', max: 100, value: Math.round(progress.percent), 'aria-label': 'Book progress' }),
           h('span', { class: 'meta' }, `Ch. ${bit.chapter + 1} of ${totalChapters} · ${percentRead(progress.percent)}`)))),
     h('div', { class: 'reader-tools' },
+      link('Journal', `#/journal?book=${encodeURIComponent(book.id)}`, 'btn quiet'),
       button(`All chapters (${totalChapters})`, { class: 'btn toc-trigger', onclick: openTocModal }),
       h('div', { class: 'font-ctrl', role: 'group', 'aria-label': 'Text size' },
         button('A−', { class: 'btn quiet', title: 'Smaller text', onclick: () => setFont(-2) }),
@@ -1133,6 +1156,179 @@ function listenControl(id, at, ended) {
   return { button: btn, status };
 }
 
+/* ---------- journal ---------- */
+
+async function journal() {
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  let bookFilter = params.get('book') || '';
+  let statusFilter = params.get('status') || 'all';
+  const { entries } = await api('/journal').catch(() => ({ entries: [] }));
+  const listEl = h('ul', { class: 'journal-list' });
+  const sourceLabel = { call: 'From call with Riya', feedback: 'From bit reflection', manual: 'Written by you' };
+
+  const syncJournalBadge = () => {
+    const navLink = nav.querySelector('a[href="#/journal"]');
+    if (!navLink) return;
+    navLink.querySelector('.nav-badge')?.remove();
+    const pending = entries.filter((e) => e.status === 'proposed').length;
+    if (pending > 0) navLink.append(h('span', { class: 'nav-badge journal-badge', 'aria-label': `${pending} draft proposals` }, String(pending)));
+    if (tabRow) {
+      const savedN = entries.filter((e) => e.status === 'saved').length;
+      const btns = tabRow.querySelectorAll('.journal-tab');
+      if (btns[0]) btns[0].textContent = `All (${entries.length})`;
+      if (btns[1]) btns[1].textContent = `Saved (${savedN})`;
+      if (btns[2]) btns[2].textContent = `Drafts (${pending})`;
+    }
+  };
+
+  const draw = () => {
+    const filtered = entries.filter((e) => {
+      if (bookFilter && e.userBookId !== bookFilter) return false;
+      if (statusFilter === 'saved' && e.status !== 'saved') return false;
+      if (statusFilter === 'proposed' && e.status !== 'proposed') return false;
+      return true;
+    });
+    if (!filtered.length) {
+      listEl.replaceChildren(h('li', { class: 'journal-empty' },
+        h('p', { class: 'soft' }, entries.length
+          ? 'No entries match this filter yet.'
+          : 'Your book journal is empty. Write or dictate your first thought above, finish a reading bit, or wrap up a call with Riya.')));
+      return;
+    }
+    listEl.replaceChildren(...filtered.map((j) => {
+      const bodySlot = h('p', { class: 'journal-text' }, j.text);
+      const actions = h('div', { class: 'row-actions' });
+      const card = h('li', { class: `journal-item status-${j.status}` },
+        h('div', { class: 'journal-entry-head' },
+          h('span', { class: `pill ${j.status === 'saved' ? 'pill-saved' : 'pill-proposed'}` }, j.status === 'saved' ? 'Saved' : 'Draft proposal'),
+          h('strong', { class: 'journal-book-name' }, j.bookTitle),
+          h('span', { class: 'meta' }, `${sourceLabel[j.updatedFrom] ?? j.updatedFrom} · v${j.version} · ${day(j.updatedAt || j.createdAt)}`)),
+        bodySlot,
+        actions);
+
+      const startEdit = () => {
+        const area = h('textarea', { rows: 4, maxlength: 1500 }, j.text);
+        bodySlot.replaceWith(area);
+        area.focus();
+        actions.replaceChildren(
+          button('Save changes', {
+            class: 'btn primary',
+            onclick: () => act(actions, async () => {
+              const next = area.value.trim();
+              if (!next) return toast('Write something first.');
+              const { entry } = await api(`/journal/${j.id}`, { method: 'PATCH', body: { text: next, status: 'saved' } });
+              Object.assign(j, entry);
+              toast('Journal entry saved.');
+              syncJournalBadge();
+              draw();
+            }),
+          }),
+          button('Cancel', { class: 'btn quiet', onclick: () => draw() }));
+      };
+
+      actions.replaceChildren(
+        j.status !== 'saved' && button('Save to journal', {
+          class: 'btn primary',
+          onclick: () => act(actions, async () => {
+            const { entry } = await api(`/journal/${j.id}`, { method: 'PATCH', body: { status: 'saved' } });
+            Object.assign(j, entry);
+            toast('Saved to journal.');
+            syncJournalBadge();
+            draw();
+          }),
+        }),
+        button('Edit', { class: 'btn', onclick: startEdit }),
+        button('Delete', {
+          class: 'btn quiet',
+          onclick: () => act(actions, async () => {
+            await api(`/journal/${j.id}`, { method: 'DELETE', body: {} });
+            const idx = entries.indexOf(j);
+            if (idx >= 0) entries.splice(idx, 1);
+            toast('Entry deleted.');
+            syncJournalBadge();
+            draw();
+          }),
+        }));
+      return card;
+    }));
+  };
+
+  const bookSelect = h('select', {
+    'aria-label': 'Filter by book',
+    onchange: () => { bookFilter = bookSelect.value; draw(); },
+  },
+  h('option', { value: '', selected: !bookFilter }, 'All books'),
+  me.books.map((b) => h('option', { value: b.id, selected: bookFilter === b.id }, b.title)));
+
+  const statusBtn = (value, label) => button(label, {
+    class: `btn journal-tab${statusFilter === value ? ' is-active' : ''}`,
+    onclick: () => {
+      statusFilter = value;
+      for (const el of tabRow.querySelectorAll('.journal-tab')) el.classList.remove('is-active');
+      tabRow.querySelector(`[data-status="${value}"]`)?.classList.add('is-active');
+      draw();
+    },
+    'data-status': value,
+  });
+  const savedCount = entries.filter((e) => e.status === 'saved').length;
+  const draftCount = entries.filter((e) => e.status === 'proposed').length;
+  const tabRow = h('div', { class: 'journal-tabs', role: 'group', 'aria-label': 'Filter entries' },
+    statusBtn('all', `All (${entries.length})`),
+    statusBtn('saved', `Saved (${savedCount})`),
+    statusBtn('proposed', `Drafts (${draftCount})`));
+
+  const active = activeBook() || me.books[0];
+  const composeBook = h('select', { name: 'userBookId', required: true },
+    me.books.map((b) => h('option', { value: b.id, selected: (bookFilter || active?.id) === b.id }, b.title)));
+  const composeText = h('textarea', { rows: 3, maxlength: 1500, placeholder: 'Write or tap the mic to dictate a reflection, takeaway, or favorite line…' });
+  const composeBtn = h('button', { type: 'submit', class: 'btn primary' }, 'Add to journal');
+  const composer = me.books.length > 0 && h('form', {
+    class: 'panel glass journal-composer',
+    onsubmit: (event) => {
+      event.preventDefault();
+      act(composeBtn, async () => {
+        const text = composeText.value.trim();
+        if (!text) return toast('Write or dictate something first.');
+        const { entry } = await api('/journal', { method: 'POST', body: { userBookId: composeBook.value, text } });
+        entries.unshift(entry);
+        composeText.value = '';
+        toast('Added to your book journal!');
+        await load().catch(() => {});
+        render(false);
+      });
+    },
+  },
+  h('div', { class: 'journal-composer-head' },
+    riyaAvatar('reading', 'sm'),
+    h('div', null,
+      h('h2', null, 'New journal entry'),
+      h('p', { class: 'soft' }, 'Type or use the mic button inside the box to dictate.'))),
+  h('div', { class: 'journal-composer-fields' },
+    field('Book', composeBook),
+    field('Your thought', composeText)),
+  h('div', { class: 'row-actions' }, composeBtn));
+
+  draw();
+
+  return [h('div', { class: 'narrow journal-page' },
+    h('section', { class: 'panel glass journal-hero' },
+      h('div', { class: 'log-head' },
+        riyaAvatar('reading', 'lg'),
+        h('div', null,
+          h('p', { class: 'label' }, 'Riya · Shared memory'),
+          heading('Book journal'),
+          h('p', { class: 'soft' }, 'Every reflection you write, feedback note, and call recap with Riya—saved in one place.')))),
+    !me.books.length && h('section', { class: 'panel glass' },
+      h('p', { class: 'soft' }, 'Start a book first to keep a journal for it.'),
+      h('div', { class: 'row-actions' }, link('Pick a book', '#/start', 'btn primary'))),
+    composer,
+    me.books.length > 0 && h('section', { class: 'panel glass' },
+      h('div', { class: 'journal-filters' },
+        tabRow,
+        bookSelect),
+      listEl))];
+}
+
 /* ---------- books, and what is remembered about them ---------- */
 
 const forgotten = new Set();
@@ -1213,14 +1409,16 @@ async function books() {
       h('span', { class: 'meta' }, b.desc)))));
 
   const journalList = h('section', { class: 'panel glass journal-card' },
-    h('div', { class: 'log-head' },
-      riyaAvatar('reading', 'sm'),
-      h('div', null,
-        h('h2', null, 'Book journal timeline'),
-        h('p', { class: 'soft' }, 'Unified entries from your reading feedback and calls with Riya.'))),
+    h('div', { class: 'journal-card-head' },
+      h('div', { class: 'log-head' },
+        riyaAvatar('reading', 'sm'),
+        h('div', null,
+          h('h2', null, `Book journal (${journalEntries.length})`),
+          h('p', { class: 'soft' }, 'Unified entries from your reading feedback and calls with Riya.'))),
+      link('Open full journal', '#/journal', 'btn')),
     journalEntries.length === 0
-      ? h('p', { class: 'soft' }, 'No journal entries yet. Finish a bit or end a call with Riya to draft your first entry.')
-      : h('ul', { class: 'journal-list' }, journalEntries.map((j) => h('li', { class: 'journal-item' },
+      ? h('p', { class: 'soft' }, 'No journal entries yet. Write one in the Journal tab, finish a bit, or end a call with Riya.')
+      : h('ul', { class: 'journal-list' }, journalEntries.slice(0, 5).map((j) => h('li', { class: 'journal-item' },
         h('p', { class: 'label' }, `${j.bookTitle} · ${j.status === 'saved' ? 'Saved' : 'Draft proposal'} · v${j.version} (${j.updatedFrom})`),
         h('p', null, j.text),
         h('div', { class: 'row-actions' },
@@ -1471,6 +1669,7 @@ const bookRow = (() => {
           open && book.status === 'reading' && link('Read', '#/read', 'btn primary'),
           book.status !== 'reading' && readNow(book.status === 'dropped' ? 'Pick it up again' : 'Read it again', book),
           book.status === 'reading' && !open && readNow('Read this one', book),
+          link('Journal', `#/journal?book=${encodeURIComponent(book.id)}`, 'btn'),
           button('Settings', { class: 'btn', onclick: () => openBookSettings(book) }),
           book.status === 'reading' && press('Stop', async () => {
             await setStatus(book.id, 'dropped');
@@ -1562,7 +1761,7 @@ document.addEventListener('visibilitychange', async () => {
 
 addEventListener('adhoori:journal', ({ detail }) => showJournalProposal(detail));
 
-const SCREENS = { start, read, calls, books };
+const SCREENS = { start, read, journal, calls, books };
 
 initDictation({ onError: (msg) => toast(msg) });
 
