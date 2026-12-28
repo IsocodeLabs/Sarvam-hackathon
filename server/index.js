@@ -8,14 +8,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, nextBit, progress } from './books.js';
-import { harmIn, startCall, takeTurn } from './call.js';
+import { harmIn, mustHear, startCall, takeTurn } from './call.js';
 import { openDb, userBookOut, userOut } from './db.js';
 import { enrichChapter, fallbackEnrichment, pickChapter } from './enrich.js';
 import { CALL_WINDOW, PLANS, localParts, toUtc } from './planner.js';
 import { isPushEndpoint, publicKey, pushRing } from './push.js';
 import * as sarvam from './sarvam.js';
-import { callsFrom, endCall, nextCallAt, promiseCall, resumeRings, stopCalling, tick } from './scheduler.js';
-import { UploadError, importUpload, sniff } from './upload.js';
+import { cancelPromises, callsFrom, endCall, nextCallAt, promiseCall, resumeRings, stopCalling, tick } from './scheduler.js';
+import { SWITCHED_OFF, UploadError, importUpload, sniff } from './upload.js';
 
 const PUBLIC = fileURLToPath(new URL('../public/', import.meta.url));
 const DEMO_BOOKS = fileURLToPath(new URL('../content/books/', import.meta.url));
@@ -25,7 +25,7 @@ const TYPES = {
   '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
 };
 const HEADERS = {
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com https://api.fontshare.com; font-src 'self' https://fonts.gstatic.com https://cdn.fontshare.com; "
     + "img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   'permissions-policy': 'microphone=(self)',
@@ -124,8 +124,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     hits.set(key, [...recent, now()]);
     return true;
   }
-  function slowDown(user) {
-    if (!allow(`paid:${user.id}`, 60, MINUTE)) throw new HttpError(429, 'That was a lot at once. Wait a minute and try again.');
+  function slowDown(user, what = 'paid', max = 60) {
+    if (!allow(`${what}:${user.id}`, max, MINUTE)) throw new HttpError(429, 'That was a lot at once. Wait a minute and try again.');
   }
   // A body sits in memory several times over until it is dealt with. So each reader sends one at a time, and the server takes only
   // `max` together, and no more than 30 MB in all: with that it fits a host with 512 MB.
@@ -146,7 +146,11 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   const adding = door(5, 26 * 1024 * KB, 'Another book is being added right now. Try again in a minute.');
   const listening = door(100, 1.5 * 1024 * KB, 'I was still busy listening. Try that again in a moment.');
 
-  const holds = new Set(); // { userId, rupees, booked } for every paid request on its way, with `until` once we gave up on it
+  // A reader is only a cookie, and every private window makes a new one. So money is also counted for each address.
+  // shortcut: in memory like the limits above, so a restart forgets it; move to the database when there is more than one server.
+  const addressOf = new Map(); // reader -> where they were last seen
+  const spentFrom = new Map(); // day and address -> rupees
+  const holds = new Set(); // { userId, ip, rupees, booked } for every paid request on its way, with `until` once we gave up on it
   const payer = new AsyncLocalStorage(); // the hold that a price from sarvam.js belongs to
   const spendDay = () => localParts(now(), 'Asia/Kolkata').date;
   function charge(rupees, hold) {
@@ -155,6 +159,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     db.run('INSERT INTO spend (date, rupees) VALUES (?, ?) ON CONFLICT (date) DO UPDATE SET rupees = rupees + excluded.rupees', day, rupees);
     if (!hold) return;
     hold.booked += rupees;
+    const from = `${day} ${hold.ip}`;
+    if (hold.ip) spentFrom.set(from, (spentFrom.get(from) ?? 0) + rupees);
     db.run('UPDATE users SET spent = ? + CASE WHEN spentOn = ? THEN spent ELSE 0 END, spentOn = ? WHERE id = ?', rupees, day, day, hold.userId);
   }
   sarvam.onSpend((rupees) => charge(rupees, payer.getStore()));
@@ -162,22 +168,25 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   const spentToday = (id) => ({
     all: db.get('SELECT rupees FROM spend WHERE date = ?', spendDay())?.rupees ?? 0,
     own: db.get('SELECT spent FROM users WHERE id = ? AND spentOn = ?', id, spendDay())?.spent ?? 0,
+    here: spentFrom.get(`${spendDay()} ${addressOf.get(id)}`) ?? 0,
   });
   // Why no call can come to this reader for now, or null. The screens show it.
   function voiceOff({ id }, refused = sarvam.keyWorks() === false) {
     if (!sarvam.hasKey()) return NO_KEY;
     if (refused) return 'Voice is switched off right now. Reading still works.';
-    const { all, own } = spentToday(id);
+    const { all, own, here } = spentToday(id);
     if (all >= spendCap) return "Voice has reached today's spending limit. Reading still works, and calls are back tomorrow.";
     if (own >= spendCap / 4) return 'You have used your share of voice for today. Reading still works, and calls are back tomorrow.';
+    if (here >= spendCap / 2) return 'Your network has used its share of voice for today. Reading still works, and calls are back tomorrow.';
     return null;
   }
   // Held money is soon free again, so this keeps new work waiting but never cancels a call.
   function isBusy({ id }) {
     for (const hold of holds) if (hold.until <= now()) holds.delete(hold);
-    const { all, own } = spentToday(id);
-    const held = (list) => list.reduce((sum, { rupees, booked }) => sum + Math.max(0, rupees - booked), 0);
-    return all + held([...holds]) >= spendCap || own + held([...holds].filter((h) => h.userId === id)) >= spendCap / 4;
+    const { all, own, here } = spentToday(id);
+    const ip = addressOf.get(id);
+    const held = (counts) => [...holds].filter(counts).reduce((sum, { rupees, booked }) => sum + Math.max(0, rupees - booked), 0);
+    return all + held(() => true) >= spendCap || own + held((h) => h.userId === id) >= spendCap / 4 || here + held((h) => ip && h.ip === ip) >= spendCap / 2;
   }
   const hasVoice = (user) => !voiceOff(user) && !isBusy(user);
   // Why this reader cannot have any paid work right now, or null. A minute after a refusal they may try again, which shows if voice is back.
@@ -190,7 +199,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   // The last one let in may still go over it, which is why every request has a highest price (a 20-page scan, Rs 10).
   async function paid(user, rupees, work) {
     needVoice(user);
-    const hold = { userId: user.id, rupees, booked: 0 };
+    const hold = { userId: user.id, ip: addressOf.get(user.id), rupees, booked: 0 };
     holds.add(hold);
     try {
       return await payer.run(hold, work);
@@ -215,7 +224,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   // If we were refused, or nothing was spoken since the start, the tick first has one short word spoken, unheard, to find out.
   let probe = null;
   function tryVoice() {
-    if (allow('probe', 1, MINUTE)) probe = sarvam.speakStream({ text: 'हाँ', lang: 'hi-IN', voice: 'friend' }).then(({ body }) => body.cancel()).catch(logError);
+    if (allow('probe', 1, MINUTE)) probe = sarvam.speakStream({ text: 'हाँ', lang: 'hi-IN', voice: 'friend' }).then((res) => res.arrayBuffer()).catch(logError);
   }
   function mayRing(user) {
     if (sarvam.keyWorks()) return hasVoice(user);
@@ -236,13 +245,20 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     const secure = trustProxy && req.headers['x-forwarded-proto']?.split(',')[0].trim() === 'https' ? '; Secure' : '';
     res.setHeader('set-cookie', `rid=${rid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`);
   }
-  // shortcut: a visitor can fake the first forwarded address, the daily spend cap still holds; use the host's own client-IP header once a host is chosen.
-  const ipOf = (req) => (trustProxy && req.headers['x-forwarded-for']?.split(',')[0].trim()) || req.socket.remoteAddress;
+  // A visitor can start x-forwarded-for with anything, and the proxy adds the real address at its end. These hosts have more than one proxy.
+  // They write it in a header of their own, which a visitor cannot set, and they name themselves in the environment.
+  const [, addressHeader = 'x-forwarded-for'] = [['FLY_APP_NAME', 'fly-client-ip'], ['RENDER', 'cf-connecting-ip'], ['RAILWAY_ENVIRONMENT_NAME', 'x-real-ip']]
+    .find(([name]) => process.env[name]) ?? [];
+  function ipOf(req) {
+    const forwarded = trustProxy && req.headers[addressHeader]?.split(',').at(-1).trim();
+    // Every home can use 2^64 IPv6 addresses, so only the first half counts, which is the same for all of them.
+    return (forwarded || req.socket.remoteAddress || '').split(':').slice(0, 4).join(':');
+  }
   function newReader(req, res) {
     if (!allow(`new:${ipOf(req)}`, 200, 60 * MINUTE)) throw new HttpError(429, 'Too many new readers from this network. Try again in an hour.');
     const rid = randomBytes(32).toString('base64url');
     const id = randomUUID();
-    db.run("INSERT INTO users (id, ridHash, tz, lang, plan, sessionTime) VALUES (?, ?, 'Asia/Kolkata', 'hinglish', 'sure', '21:00')", id, hash(rid));
+    db.run("INSERT INTO users (id, ridHash, tz, lang, plan, sessionTime) VALUES (?, ?, 'Asia/Kolkata', 'hinglish', 'read', '21:00')", id, hash(rid));
     setCookie(req, res, rid);
     return db.get('SELECT * FROM users WHERE id = ?', id);
   }
@@ -263,10 +279,10 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     const user = userOut(db.get('SELECT * FROM users WHERE id = ?', userId));
     const today = localParts(now(), user.tz).date;
     const books = db.all('SELECT * FROM userBooks WHERE userId = ? ORDER BY id = ? DESC, lastReadAt DESC', userId, user.activeUserBookId).map((row) => {
-      const book = db.book(row.bookId);
+      const book = db.cover(row.bookId);
       const { percent, minutesLeft } = progress(book, row);
       const daysAway = row.lastReadAt && Math.round((Date.parse(today) - Date.parse(localParts(row.lastReadAt, user.tz).date)) / DAY);
-      return { ...userBookOut(row), title: book.title, author: book.author, kind: book.kind, image: chapterOf(book, row.chapter).image, percent, minutesLeft, daysAway, partial: book.partial ?? null };
+      return { ...userBookOut(row), title: book.title, author: book.author, kind: book.kind, language: book.language, image: chapterOf(book, row.chapter).image, percent, minutesLeft, daysAway, partial: book.partial ?? null };
     });
     return { user, books, nextCallAt: nextCallAt(db, userId, now()), dropNotice: user.dropNotice, voiceOff: voiceOff(user) };
   }
@@ -345,7 +361,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     const book = db.book(userBook.bookId);
     const chapter = chapterOf(book, userBook.chapter);
     const line = { promise: 'You asked me to call at this time.', reminder: 'Trying you once more. Free for 3 minutes?' }[call.kind] ?? chapter.hook;
-    return { id: call.id, kind: call.kind, title: book.title, author: book.author, image: chapter.image, line };
+    const { lang } = db.get('SELECT lang FROM users WHERE id = ?', call.userId);
+    return { id: call.id, kind: call.kind, title: book.title, author: book.author, image: chapter.image, line, lang, bookLang: book.language };
   }
 
   function contextOf(call) {
@@ -386,7 +403,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     }
   }
 
-  function commitTurn(userId, callId, turn, heard) {
+  function commitTurn(userId, callId, turn, heard, n = null) {
     // On its own first, so that nothing that fails below can undo "stop calling me".
     if (turn.effects.some((e) => e.type === 'plan')) db.tx(() => stopCalling(db, userId));
     return db.tx(() => {
@@ -394,15 +411,15 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       if (!call) throw notFound();
       for (const effect of turn.effects) applyEffect(call, effect);
       // Hung up while this turn was being worked out: what they did or said still counts, the call stays over.
-      if (call.status !== 'active') return endedTurn(userId, heard);
+      if (call.status !== 'active') return { ...endedTurn(userId, heard), helpline: turn.helpline };
       const says = JSON.parse(call.says ?? '[]');
       const fresh = turn.says.map(({ text, voice, chunk = null }, i) => ({ n: says.length + i, text, voice, chunk }));
       const all = JSON.stringify([...(turn.ended ? says.map(() => null) : says), ...fresh]);
       if (turn.ended) endCall(db, callId, now(), { says: all });
       const reply = { heard, says: fresh, expects: turn.expects, ended: turn.ended, helpline: turn.helpline, next: turn.ended ? nextCallAt(db, userId, now()) : null, resume: !turn.ended && !fresh.length };
       if (!turn.ended) {
-        db.run('UPDATE calls SET state = ?, says = ?, turn = ?, lastAt = ? WHERE id = ?', JSON.stringify(turn.state), all, JSON.stringify(reply), now(), callId);
-      }
+        db.run('UPDATE calls SET state = ?, says = ?, turn = ?, turnNo = ?, lastAt = ? WHERE id = ?', JSON.stringify(turn.state), all, JSON.stringify(reply), n, now(), callId);
+      } else db.run('UPDATE calls SET turn = ?, turnNo = ? WHERE id = ?', JSON.stringify({ ...reply, heard: null }), n, callId); // a goodbye can get lost too
       return reply;
     });
   }
@@ -410,7 +427,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   const answer = (user, id) => inOrder(id, async () => {
     const call = ownCall(user, id);
     if (call.status === 'active' && call.turn) return JSON.parse(call.turn);
-    if (call.status !== 'ringing' && call.status !== 'active') throw new HttpError(410, 'That call is over. Tap “Talk about it” to start a new one.');
+    if (call.status !== 'ringing' && call.status !== 'active') throw new HttpError(410, 'That call is over. Tap “Call me now” to start a new one.');
     slowDown(user);
     try {
       needVoice(user);
@@ -427,22 +444,49 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     return commitTurn(user.id, id, await startCall(contextOf(call)), null);
   });
 
-  const talk = (user, id, input) => inOrder(id, async () => {
+  // Her own voice, picked up by the microphone: nearly every three words in a row are also in what she is saying.
+  // Only the words they put in themselves are left of it.
+  function withoutEcho(heard, says) {
+    const wordsOf = (text) => text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{M}\p{N}]+(?:'\p{L}+)*/gu) ?? [];
+    const triples = (words) => words.slice(2).map((word, i) => `${words[i]} ${words[i + 1]} ${word}`);
+    const words = wordsOf(heard);
+    const hers = new Set(triples(wordsOf(says.map((say) => say.text).join(' '))));
+    const isHers = triples(words).map((three) => hers.has(three));
+    if (isHers.length < 4 || isHers.filter(Boolean).length < isHers.length * 0.7) return heard;
+    const rest = words.map((word, i) => (isHers[i - 2] || isHers[i - 1] || isHers[i] ? ',' : word)).join(' ');
+    const own = rest.replace(/[ ,]+/g, ' ').trim();
+    // One word of hers may be written down wrongly, four in a row are not hers.
+    if (mustHear(own) || rest.split(',').some((run) => countWords(run) >= 4)) return own;
+    // "I do not want to live", with "do not want" in the book too.
+    return mustHear(heard) && !says.some((say) => mustHear(say.text)) ? heard : '';
+  }
+
+  // n counts the page's turns. When an answer gets lost on the way, the page asks again with the same n and must not be heard twice.
+  const talk = (user, id, input, { n, late, wasOn } = {}) => inOrder(id, async () => {
     const call = ownCall(user, id);
     if (call.status === 'ringing' || (call.status === 'active' && !call.state)) throw new HttpError(409, 'Answer the call first.');
-    if (call.status !== 'active') return endedTurn(user.id);
+    if (n && call.turn && call.turnNo === n) return JSON.parse(call.turn);
+    const listen = async () => {
+      const { title, author } = contextOf(call).book;
+      // The price of the longest clip Sarvam takes, 30 seconds.
+      return (await paid(user, 0.25, () => sarvam.transcribe(input.audio, { mime: 'audio/wav', lang: user.lang, keyterms: [title, author, 'stop', 'बस करो', 'रुको'].filter(Boolean), timeoutMs: 6000 }))).text.trim();
+    };
+    if (call.status !== 'active') {
+      // Hung up while their words were still on the way: a cry for help in them must be heard all the same.
+      const last = wasOn && (input.text ?? (input.audio && await listen()));
+      return { ...endedTurn(user.id), helpline: Boolean(last && harmIn(last)) };
+    }
     // Working out a turn can take a while, and the call must not be tidied away as idle meanwhile.
     db.run('UPDATE calls SET lastAt = ? WHERE id = ?', now(), id);
     let heard = input.text ?? null;
     if (input.audio) {
-      const { title, author } = contextOf(call).book;
-      // The price of the longest clip Sarvam takes, 30 seconds.
-      heard = (await paid(user, 0.25, () => sarvam.transcribe(input.audio, { mime: 'audio/wav', keyterms: [title, author].filter(Boolean), timeoutMs: 6000 }))).text.trim();
+      heard = await listen();
       ownCall(user, id); // They may have deleted everything while we listened.
     }
     // A cough or a passing car is not an answer. Real silence is reported by the screen's own timer.
-    if (!input.event && !heard) return { heard, says: [], expects: JSON.parse(call.turn).expects, ended: false, next: null, resume: true };
-    return commitTurn(user.id, id, await takeTurn(contextOf(call), JSON.parse(call.state), input.event ? input : { text: heard }), heard);
+    if (input.audio) heard = withoutEcho(heard, JSON.parse(call.says).filter(Boolean).slice(-4));
+    if (!input.event && !heard) return { heard: '', says: [], expects: JSON.parse(call.turn).expects, ended: false, next: null, resume: true };
+    return commitTurn(user.id, id, await takeTurn(contextOf(call), JSON.parse(call.state), input.event ? input : { text: heard, late }), heard, n);
   });
 
   // --- speaking ---
@@ -468,7 +512,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         clip.size = buffer.byteLength;
         return Buffer.from(buffer);
       });
-      return { type: upstream.headers.get('content-type') ?? 'audio/mpeg', live, bytes };
+      return { type: upstream.headers.get('content-type') ?? 'audio/aac', live, bytes };
     });
     clip.asked.then(({ bytes }) => bytes).catch(() => clips.delete(key));
     return clip;
@@ -511,7 +555,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
   function enrichMore() {
     while (!closed && enriching.size < 2) {
       let job;
-      for (const row of db.all(`SELECT b.id, b.ownerId, b.todo, ub.chapter FROM books b JOIN userBooks ub ON ub.bookId = b.id AND ub.userId = b.ownerId
+      // CROSS JOIN keeps to this order, so that the index booksList answers for all books without reading their text.
+      for (const row of db.all(`SELECT b.id, b.ownerId, b.todo, ub.chapter FROM books b CROSS JOIN userBooks ub ON ub.bookId = b.id AND ub.userId = b.ownerId
                                 WHERE b.todo != '[]' AND ub.status != 'dropped' ORDER BY b.createdAt`)) {
         // Only chapters near the reader: a file with thousands of them must not keep everyone else waiting. The rest follow as they read on.
         const todo = JSON.parse(row.todo).filter((n) => Math.abs(n - row.chapter) <= 20 && !enriching.has(`${row.id} ${n}`));
@@ -553,7 +598,9 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     const form = await new Response(body, { headers: { 'content-type': type } }).formData().catch(() => {
       throw new HttpError(400, 'That upload arrived damaged. Try again.');
     });
-    const uploads = form.getAll('file').filter((f) => typeof f !== 'string' && f.size);
+    const sent = form.getAll('file').filter((f) => typeof f !== 'string' && f.name);
+    const uploads = sent.filter((f) => f.size);
+    need(uploads.length || !sent.length, 'This file is empty. Open it to check, then add it again.');
     need(uploads.length, 'Pick a file first.');
     const field = (name, fallback) => {
       const value = form.get(name);
@@ -572,15 +619,25 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     if (files.some((f, i) => types[i] === 'text' && f.bytes.length > 5 * 1024 * KB)) {
       throw new HttpError(413, 'That is over 5 MB, and only a PDF, JPG or PNG may be that big. Use one of those, or a smaller .txt file.');
     }
-    if (!allow(`upload:${user.id}`, 5, DAY)) throw new HttpError(429, 'You can add 5 books a day. Try again tomorrow.');
     // How many pages Sarvam may charge for: a photo is one, and a PDF counts as 20 until it has been opened. Other files are not sent.
     const pages = types.reduce((sum, type) => sum + (type === 'pdf' ? 20 : Number(type.startsWith('image/'))), 0);
+    if (pages && voiceOff(user, sarvam.isRefused())) throw new HttpError(503, SWITCHED_OFF);
+    const [mine, here] = [`upload:${user.id}`, `uploads:${ipOf(req)}`];
+    if (!allow(mine, 5, DAY)) throw new HttpError(429, 'You can add 5 books a day. Try again tomorrow.');
+    if (!allow(here, 30, DAY)) {
+      hits.get(mine).pop();
+      throw new HttpError(429, 'Your network has added a lot of books today. Try again tomorrow.');
+    }
     const onPages = (count) => { payer.getStore().rupees = count * 0.5; };
     const work = () => importUpload({ files, title, author, kind, startPage, language, onPages });
     const { missing, ...made } = await (pages ? paid(user, Math.min(pages, 20) * 0.5, work) : work()).catch((err) => {
-      if (!err.charged) hits.get(`upload:${user.id}`)?.pop(); // no book and nothing to pay, so it does not count
+      if (!err.charged) for (const key of [mine, here]) hits.get(key)?.pop(); // no book and nothing to pay, so it does not count
       throw err;
     });
+    // Every list of books goes through all of these, so a file of endless tiny pieces would stop the server for everyone.
+    if (made.chapters.length > 3000 || made.chapters.reduce((sum, c) => sum + c.paras.length, 0) > 100_000) {
+      throw new HttpError(400, 'This file is cut into too many tiny pieces to read as a book. Save it with whole paragraphs, then add it again.');
+    }
     const book = {
       id: randomUUID(),
       ...made,
@@ -638,6 +695,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       db.tx(() => {
         for (const [column, value] of Object.entries(set)) db.run(`UPDATE users SET ${column} = ? WHERE id = ?`, value, user.id);
         if (set.plan === 'read') stopCalling(db, user.id);
+        // The time they choose now counts more than one they said on an earlier call.
+        if (set.sessionTime && set.sessionTime !== user.sessionTime) cancelPromises(db, user.id);
       });
       return me(user.id);
     },
@@ -647,6 +706,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       const books = db.all('SELECT id FROM books WHERE ownerId = ?', user.id);
       db.run('DELETE FROM users WHERE id = ?', user.id);
       for (const { id } of books) db.forgetBook(id);
+      addressOf.delete(user.id);
       for (const key of clips.keys()) if (JSON.parse(key)[0] === user.id) clips.delete(key);
       db.emptyLog();
       setCookie(req, res, '', 0);
@@ -655,8 +715,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
 
     'GET /api/library': ({ user }) =>
       db.all('SELECT id FROM books WHERE ownerId IS NULL OR ownerId = ? ORDER BY ownerId IS NOT NULL, createdAt, id', user?.id ?? null).map(({ id }) => {
-        const { title, author, kind, credit, chapters } = db.book(id);
-        return { id, title, author, kind, credit, image: chapters[0].image, chapters: chapters.map((c) => ({ title: c.title })) };
+        const { title, author, kind, language, credit, chapters } = db.cover(id);
+        return { id, title, author, kind, language, credit, image: chapters[0].image, chapters: chapters.map((c) => ({ title: c.title })) };
       }),
 
     async 'POST /api/books/start'({ req, user }) {
@@ -707,18 +767,26 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     },
 
     async 'PATCH /api/userbooks/:id'({ req, user, id }) {
-      const { chapter, status } = await readJson(req);
+      const { chapter, para = 0, status } = await readJson(req);
       const userBook = ownUserBook(user, id);
       const book = db.book(userBook.bookId);
       need(chapter !== undefined || status !== undefined, 'Send a chapter or a status.');
       need(chapter === undefined || isIndex(chapter, book.chapters.length), 'That chapter does not exist.');
+      need(para === 0 || isIndex(para, book.chapters[chapter]?.paras.length), 'That is not a place in this book.');
       need([undefined, 'dropped', 'reading'].includes(status), 'A book can be set to reading or dropped.');
       db.tx(() => {
         // Picking up a finished book again starts it from the beginning.
         const jump = chapter ?? (status === 'reading' && !nextBit(book, userBook, userBook.bitWords) ? 0 : undefined);
-        if (jump !== undefined) db.run('UPDATE userBooks SET chapter = ?, para = 0 WHERE id = ?', jump, id);
+        if (jump !== undefined) db.run('UPDATE userBooks SET chapter = ?, para = ? WHERE id = ?', jump, para, id);
         setBookStatus(userBook, status ?? 'reading');
         if (status !== 'dropped') db.run('UPDATE users SET activeUserBookId = coalesce(activeUserBookId, ?) WHERE id = ?', id, user.id);
+        if (chapter !== undefined && !status) {
+          // Finishing the book may have made another one the active one, and this is the one they are going back to.
+          db.run('UPDATE users SET activeUserBookId = ? WHERE id = ?', id, user.id);
+          // Going back to where the last bit began means it was not read after all: it must not count twice, or stop today's call.
+          const words = progress(book, { chapter, para }).wordsLeft - progress(book, userBook).wordsLeft;
+          db.run('DELETE FROM bits WHERE callId IS NULL AND words = ? AND rowid = (SELECT max(rowid) FROM bits WHERE userBookId = ?)', words, id);
+        }
       });
       return { userBook: userBookOut(ownUserBook(user, id)) };
     },
@@ -770,14 +838,17 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       const clean = cleanText(text, 500, 'Keep the note under 500 characters.');
       need(clean, 'Write something first.');
       kindWords(clean);
+      if (!allow(`notes:${user.id}`, 200, DAY)) throw new HttpError(429, 'That is a lot of notes for one day. Try again tomorrow.');
       return { note: addNote(user.id, userBook.id, kind, clean) };
     },
 
     async 'GET /api/userbooks/:id/listen'({ req, res, user, id, query }) {
       const userBook = ownUserBook(user, id);
       const book = db.book(userBook.bookId);
-      const bit = nextBit(book, userBook, userBook.bitWords);
-      const chunks = bit ? chunkForSpeech(bit.paras) : [];
+      // The page names the paragraphs it shows. Browsers replay a clip they have already heard at the same address, and another tab may have moved on.
+      const [, chapter, from, to] = /^(\d{1,5})\.(\d{1,5})\.(\d{1,5})$/.exec(query.get('at') ?? '') ?? [];
+      const paras = to ? book.chapters[chapter]?.paras.slice(from, to) : nextBit(book, userBook, userBook.bitWords)?.paras;
+      const chunks = paras?.length ? chunkForSpeech(paras) : [];
       const chunk = chunks[/^\d{1,3}$/.test(query.get('chunk') ?? '0') ? Number(query.get('chunk')) : -1];
       if (!chunk) throw new HttpError(404, 'There is nothing more to read aloud here.');
       await sendSpeech(req, res, user, { text: chunk.text, lang: book.language, voice: 'book' }, { 'x-chunks': String(chunks.length) });
@@ -785,7 +856,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
 
     'GET /api/memory'({ user }) {
       const notes = db.all('SELECT n.id, n.at, n.kind, n.text, ub.bookId FROM notes n JOIN userBooks ub ON ub.id = n.userBookId WHERE n.userId = ? ORDER BY n.at DESC', user.id)
-        .map(({ bookId, ...note }) => ({ ...note, bookTitle: db.book(bookId).title }));
+        .map(({ bookId, ...note }) => ({ ...note, bookTitle: db.cover(bookId).title }));
       const { bitsRead, wordsRead } = db.get('SELECT count(*) AS bitsRead, coalesce(sum(words), 0) AS wordsRead FROM bits WHERE userId = ?', user.id);
       const { callsAnswered, callsThatLedToReading } = db.get(
         'SELECT count(answeredAt) AS callsAnswered, coalesce(sum(led), 0) AS callsThatLedToReading FROM calls WHERE userId = ?', user.id);
@@ -831,6 +902,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
 
     'GET /api/ring'({ user }) {
       const call = user && db.get("SELECT * FROM calls WHERE userId = ? AND status = 'ringing' AND kind != 'now' AND rungAt > ?", user.id, now() - 45_000);
+      if (call && !call.shown) db.run('UPDATE calls SET shown = 1 WHERE id = ?', call.id);
       return { call: call ? callOut(call) : null };
     },
 
@@ -843,9 +915,13 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       const { again = null } = await readJson(req);
       const call = ownCall(user, id);
       need(again === null || (Number.isInteger(again) && again >= 1 && again <= 7 * 24 * 60), 'Pick a time within the next week.');
-      if (call.status === 'ringing') {
+      // The ring may have run out a moment before they tapped.
+      if (call.status === 'ringing' || (again && call.status === 'missed' && call.endedAt > now() - MINUTE)) {
         db.tx(() => {
           endCall(db, id, now(), { status: 'declined' });
+          // That miss was the third in a row and has just lowered the plan, but they did react to it.
+          const { plan, ignoredStreak, dropNotice } = db.get('SELECT * FROM users WHERE id = ?', user.id);
+          if (call.status === 'missed' && !ignoredStreak && dropNotice) db.run('UPDATE users SET plan = ?, dropNotice = NULL WHERE id = ?', plan === 'read' ? 'sure' : 'plus', user.id);
           db.run('UPDATE users SET ignoredStreak = 0 WHERE id = ?', user.id);
           if (again) promiseCall(db, user.id, call.userBookId, now() + again * MINUTE, now());
         });
@@ -853,9 +929,9 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       return { ok: true, nextCallAt: nextCallAt(db, user.id, now()) };
     },
 
-    async 'POST /api/calls/:id/turn'({ req, user, id }) {
+    async 'POST /api/calls/:id/turn'({ req, user, id, query }) {
       const audio = /^audio\/wav\b/i.test(req.headers['content-type'] ?? '');
-      ownCall(user, id);
+      const wasOn = ownCall(user, id).status === 'active';
       slowDown(user);
       let input;
       if (audio) input = { audio: await listening(user, req, () => readBody(req, 1.5 * 1024 * KB)) };
@@ -867,7 +943,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
           input = { event, ...(event === 'heard' && { chunk }) };
         } else input = { text: cleanText(text, 1000, 'Keep it under 1000 characters.') };
       }
-      return talk(user, id, input);
+      return talk(user, id, input, { n: /^\d{1,4}$/.test(query.get('n')) ? Number(query.get('n')) : null, late: query.get('late') === '1', wasOn });
     },
 
     async 'POST /api/calls/:id/hangup'({ req, user, id }) {
@@ -911,6 +987,10 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       if (!found) continue;
       const user = userOf(req);
       if (!user && !WITHOUT_READER.has(name)) throw signedOut();
+      if (user) {
+        slowDown(user, 'any', 300); // twenty open windows that each ask for a ring every 5 seconds stay under this
+        addressOf.set(user.id, ipOf(req));
+      }
       const result = await handler({ req, res, user, query, ...found.groups });
       if (result === undefined) return;
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -983,6 +1063,8 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
 
   async function runTick() {
     for (const [key, times] of hits) if (!(times.at(-1) > now() - DAY)) hits.delete(key);
+    for (const id of addressOf.keys()) if (!hits.has(`any:${id}`)) addressOf.delete(id);
+    for (const key of spentFrom.keys()) if (!key.startsWith(spendDay())) spentFrom.delete(key);
     forgetOldClips();
     enrichMore();
     // While voice is off, the screens hide every button that could show it is back.
@@ -996,7 +1078,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       push.push(...tick(db, now(), mayRing));
     }
     db.emptyLog();
-    await Promise.all(push.map((user) => pushRing(db, user, now())));
+    await Promise.all(push.map((user) => pushRing(db, user)));
   }
   const timer = setInterval(() => runTick().catch(logError), 15_000);
 

@@ -1,5 +1,4 @@
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
-import { inWindow } from './planner.js';
 
 // Only real push services: anything else would let a reader make this server call any address.
 const HOSTS = /^(fcm\.googleapis\.com|web\.push\.apple\.com|(.+\.)?push\.services\.mozilla\.com|.+\.notify\.windows\.com)$/;
@@ -27,8 +26,7 @@ export function publicKey(db) {
   return b64(Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]));
 }
 
-export async function pushRing(db, user, at) {
-  if (!inWindow(at, user.tz)) return;
+export async function pushRing(db, user) {
   const key = createPrivateKey({ key: vapidKey(db), format: 'jwk' });
   const k = publicKey(db);
   await Promise.all(db.all('SELECT endpoint FROM pushSubs WHERE userId = ?', user.id).map(async ({ endpoint }) => {

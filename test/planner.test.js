@@ -129,6 +129,8 @@ const PHRASES = {
   // English
   'in half an hour': '12-28 14:50',
   'half an hour': '12-28 14:50',
+  'in three quarters of an hour': '12-28 15:05',
+  'in a quarter of an hour': '12-28 14:35',
   'In 10 minutes.': '12-28 14:30',
   'in twenty five minutes': '12-28 14:45',
   'in about 10 to 15 minutes': '12-28 14:35',

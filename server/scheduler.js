@@ -8,6 +8,7 @@ const IDLE_MS = 10 * 60_000;
 const DAY_MS = 24 * 3600_000;
 // "You asked me to call at this time" is only true for so long, for example after the server was down.
 const LATE_OK_MS = 15 * 60_000;
+const JUST_CALLED_MS = 30 * 60_000;
 
 const dayStart = (at, tz) => toUtc(localParts(at, tz).date, '00:00', tz);
 const tomorrow = (at, tz, time = '00:00') => toUtc(new Date(Date.parse(localParts(at, tz).date) + DAY_MS).toISOString().slice(0, 10), time, tz);
@@ -21,6 +22,8 @@ export const callsFrom = (db, user, at) => (callsToday(db, user, at).length >= P
 function pendingPromise(db, user, at, usedToday) {
   const promise = db.get("SELECT id, userBookId, kind, status, dueAt FROM calls WHERE userId = ? AND status = 'scheduled'", user.id);
   if (!promise) return null;
+  // The reader's time zone may have changed since the promise was made.
+  promise.dueAt = clampToWindow(promise.dueAt, user.tz);
   // The caller already keeps to callsFrom. This is for "Call me in 30 minutes" on the ring, and for a plan lowered since then:
   // the plan's daily limit wins over a promise, so a promise over the limit moves to the same time tomorrow.
   if (usedToday >= PLANS[user.plan].callsPerDay && promise.dueAt < tomorrow(at, user.tz)) {
@@ -36,13 +39,15 @@ function nextDue(db, user, at) {
   if (!PLANS[user.plan].callsPerDay) return null;
   const today = callsToday(db, user, at);
   const promise = pendingPromise(db, user, at, today.length);
-  // The reader's time zone may have changed since the promise was made.
-  if (promise) return { ...promise, dueAt: clampToWindow(promise.dueAt, user.tz) };
+  if (promise) return promise;
   const active = db.get("SELECT id FROM userBooks WHERE id = ? AND status = 'reading'", user.activeUserBookId);
   if (!active) return null;
-  const readToday = Boolean(db.get('SELECT 1 FROM bits WHERE userId = ? AND at >= ?', user.id, dayStart(at, user.tz)));
+  // Someone who just hung up, said stop or tapped "Not now" is not rung again minutes later because it is their usual time.
+  const session = toUtc(localParts(at, user.tz).date, user.sessionTime, user.tz);
+  const doneToday = db.get('SELECT 1 FROM bits WHERE userId = ? AND at >= ?', user.id, dayStart(at, user.tz))
+    ?? db.get("SELECT 1 FROM calls WHERE userId = ? AND status IN ('ended', 'declined') AND endedAt >= ?", user.id, session - JUST_CALLED_MS);
   const ask = { user: userOut(user), pending: [] };
-  const planned = nextCall({ ...ask, readToday, callsToday: today, now: at })
+  const planned = nextCall({ ...ask, readToday: Boolean(doneToday), callsToday: today, now: at })
     ?? nextCall({ ...ask, readToday: false, callsToday: [], now: tomorrow(at, user.tz) });
   return planned && { ...planned, userBookId: active.id };
 }
@@ -75,11 +80,13 @@ export function endCall(db, callId, at, { status = 'ended', says = null } = {}) 
 function missed(db, call, at) {
   endCall(db, call.id, at, { status: 'missed' });
   const user = db.get('SELECT * FROM users WHERE id = ?', call.userId);
+  // With the app closed and no notifications allowed, nothing rang on their side. Nobody ignored that call.
+  if (!call.shown && !db.get('SELECT 1 FROM pushSubs WHERE userId = ?', user.id)) return user;
   const { plan, ignoredStreak, dropped } = afterIgnored(userOut(user));
   db.run('UPDATE users SET plan = ?, ignoredStreak = ? WHERE id = ?', plan, ignoredStreak, user.id);
   if (dropped) {
     db.run('UPDATE users SET dropNotice = ? WHERE id = ?',
-      `You did not pick up 3 calls in a row, so we moved you from ${PLANS[user.plan].label} to ${PLANS[plan].label}. You can change this in Plan.`, user.id);
+      `You did not pick up 3 calls in a row, so we moved you from ${PLANS[user.plan].label} to ${PLANS[plan].label}. You can change this in Calls.`, user.id);
     if (!PLANS[plan].callsPerDay) cancelPromises(db, user.id);
   }
   const userBook = db.get('SELECT * FROM userBooks WHERE id = ?', call.userBookId);
@@ -104,13 +111,17 @@ export function tick(db, at, hasVoice) {
   for (const call of db.all("SELECT * FROM calls WHERE status = 'ringing' AND rungAt <= ?", at - RING_MS)) {
     // lastAt on a call that only rang: they did pick up, but voice was busy.
     const user = safely(() => (call.kind === 'now' || call.lastAt ? endCall(db, call.id, at, { status: 'cancelled' }) : missed(db, call, at)));
-    if (user) push.set(user.id, user);
+    // After hours of sleep the server would wake people at night with this.
+    if (user && at - call.rungAt <= LATE_OK_MS) push.set(user.id, user);
   }
   for (const { id } of db.all("SELECT id FROM calls WHERE status = 'active' AND lastAt <= ?", at - IDLE_MS)) safely(() => endCall(db, id, at));
-  db.run("UPDATE calls SET says = NULL WHERE status = 'ended' AND says IS NOT NULL AND endedAt <= ?", at - IDLE_MS);
+  db.run("UPDATE calls SET says = NULL, turn = NULL WHERE status = 'ended' AND says IS NOT NULL AND endedAt <= ?", at - IDLE_MS);
 
-  // shortcut: looks at every reader with a calling plan on each tick, store the next due time once there are thousands.
-  const users = db.all("SELECT * FROM users WHERE plan != 'read' AND NOT EXISTS (SELECT 1 FROM calls WHERE userId = users.id AND status IN ('ringing', 'active'))");
+  // Most who open the page never start a book, and they must cost nothing here.
+  // shortcut: looks at everyone who can be called on each tick, store the next due time once there are thousands.
+  const users = db.all(`SELECT * FROM users WHERE plan != 'read'
+    AND (EXISTS (SELECT 1 FROM userBooks WHERE id = activeUserBookId AND status = 'reading') OR id IN (SELECT userId FROM calls WHERE status = 'scheduled'))
+    AND NOT EXISTS (SELECT 1 FROM calls WHERE userId = users.id AND status IN ('ringing', 'active'))`);
   for (const user of users) {
     safely(() => {
       if (!inWindow(at, user.tz)) return;

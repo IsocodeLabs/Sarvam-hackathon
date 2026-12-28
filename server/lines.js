@@ -193,7 +193,7 @@ export const LINES = {
   ask_think: {
     hinglish: ['तो, अब तक कैसी लग रही है?', 'हाँ तो, अब तक क्या लग रहा है तुम्हें?', 'यहाँ रुकते हैं। कैसा लगा ये हिस्सा?'],
     'hi-IN': ['तो, अब तक कैसी लग रही है?', 'हाँ तो, अब तक क्या लग रहा है तुम्हें?', 'यहाँ रुकते हैं। कैसा लगा ये हिस्सा?'],
-    'en-IN': ['So, what do you think so far?', 'Okay, tell me, how is it feeling till now?', "Let's stop here. How did you like that bit?"],
+    'en-IN': ['So, what do you think so far?', 'Okay, tell me, how is it feeling till now?', "That was the bit. How did you like it?"],
   },
   ask_chapter: {
     hinglish: ['Chapter पूरा! अब ये बताओ। {ask}'],
@@ -406,6 +406,16 @@ export const LINES = {
     'hi-IN': ['आज का हिस्सा हो गया, बढ़िया! अगला ऐप में तैयार है। बाय!', 'बस, आज के लिए इतना काफ़ी है। अच्छा लगा। बाय!'],
     'en-IN': ["That's today's bit done, lovely! The next one is ready in the app. Bye!", "That's plenty for today. I enjoyed this. Bye!"],
   },
+  last_time: { // their own words follow, exactly as they said them
+    hinglish: ['पिछली बार तुमने मुझसे यह कहा था:'],
+    'hi-IN': ['पिछली बार तुमने मुझसे यह कहा था:'],
+    'en-IN': ['Last time, you told me this:'],
+  },
+  calls_off: {
+    hinglish: ['अभी calls बंद हैं। App में Calls खोलकर चालू कर लो, फिर मैं call करूँगी। Bye!'],
+    'hi-IN': ['अभी कॉल बंद हैं। ऐप में Calls खोलकर चालू कर लो, फिर मैं कॉल करूँगी। बाय!'],
+    'en-IN': ["Calls are switched off right now. Turn them on under Calls in the app, and I'll ring you. Bye!"],
+  },
   bye_accept: {
     hinglish: ['ठीक है, कोई pressure नहीं। Book यहीं है, जब मन हो। Bye!', 'चलो, फिर कभी। Book कहीं नहीं जा रही। Bye!'],
     'hi-IN': ['ठीक है, कोई दबाव नहीं। किताब यहीं है, जब मन हो। बाय!', 'चलो, फिर कभी। किताब कहीं नहीं जा रही। बाय!'],
@@ -501,9 +511,12 @@ const STYLE = {
   'en-IN': 'simple, warm Indian English',
 };
 
+// The translated lines around the model's own use this form, so the model must not mix in another.
+const YOU = { 'bn-IN': 'আপনি', 'gu-IN': 'તમે', 'kn-IN': 'ನೀವು', 'ml-IN': 'നിങ്ങൾ', 'mr-IN': 'तुम्ही', 'od-IN': 'ଆପଣ', 'pa-IN': 'ਤੁਸੀਂ', 'ta-IN': 'நீங்க', 'te-IN': 'మీరు' };
+
 export function persona(lang) {
   // "od-IN" is Sarvam's code for Odia, which the rest of the world calls "or".
-  const name = STYLE[lang] ?? `simple spoken ${new Intl.DisplayNames(['en'], { type: 'language' }).of(lang.slice(0, 2).replace('od', 'or'))}, in its own script, the way friends talk`;
+  const name = STYLE[lang] ?? `simple spoken ${new Intl.DisplayNames(['en'], { type: 'language' }).of(lang.slice(0, 2).replace('od', 'or'))}, in its own script, the way friends talk. Always say the polite "${YOU[lang]}" to them, never the close form`;
   return `You are Adhoori, an AI reading friend, on a phone call with someone who gave up on a book. You are not a character from the book and not a teacher.
 Speak ${name}. ${lang === 'pa-IN' ? 'You are a man' : 'You are a woman'}: use that form for yourself. Never use a form that shows whether the listener is a man or a woman.
 Talk the way a warm friend does on the phone: short plain sentences, a little playful, under 40 words in all. You may tease the excuse, never the person.

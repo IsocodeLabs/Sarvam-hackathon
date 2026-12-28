@@ -10,7 +10,7 @@ export class UploadError extends Error {}
 const MAX_PAGES = 20;
 const MIN_WORDS = 150;
 const TYPES = 'Use a PDF, a .txt file, or JPG or PNG photos of the pages.';
-const SWITCHED_OFF = 'Reading PDFs and photos is switched off right now. Add the book as a .txt file instead.';
+export const SWITCHED_OFF = 'Reading PDFs and photos is switched off right now. Add the book as a .txt file instead.';
 
 export function sniff(bytes) {
   const head = bytes.toString('latin1', 0, 1024);
@@ -30,6 +30,7 @@ export function sniff(bytes) {
 function readText(bytes) {
   let text;
   if (bytes[0] === 0xff && bytes[1] === 0xfe) text = new TextDecoder('utf-16le').decode(bytes);
+  else if (bytes[0] === 0xfe && bytes[1] === 0xff) text = new TextDecoder('utf-16be').decode(bytes);
   else {
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);

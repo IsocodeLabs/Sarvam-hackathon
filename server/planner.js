@@ -61,7 +61,9 @@ export function nextCall({ user, readToday, callsToday, pending, now }) {
   // A call after the session time, such as the reminder or a promise, stands in for whatever was left today.
   if (callsToday.some((c) => c !== session && c.dueAt >= sessionAt)) return null;
   if (session && session.status !== 'missed') return null;
-  const dueAt = session ? session.endedAt + REMINDER_AFTER_MIN * MINUTE : sessionAt;
+  // A time they chose after missing the first call is the better moment for the second one.
+  const chosenAt = toUtc(localParts(now, user.tz).date, user.sessionTime, user.tz);
+  const dueAt = !session ? sessionAt : chosenAt > session.endedAt && now - chosenAt <= LATE_OK ? chosenAt : session.endedAt + REMINDER_AFTER_MIN * MINUTE;
   if (now - dueAt > LATE_OK || !inWindow(dueAt, user.tz) || !inWindow(Math.max(dueAt, now), user.tz)) return null;
   return { kind: session ? 'reminder' : 'session', dueAt };
 }
@@ -101,7 +103,7 @@ const VOCAB = {
   DAY: 'day days din dino दिन दिनों',
   WEEK: 'week weeks hafta hafte haftey हफ्ता हफ्ते',
   HALF: 'half aadha aadhe aadhi adha adhe adhi आधा आधे आधी',
-  QUARTER: 'quarter',
+  QUARTER: 'quarter quarters',
   SAADHE: 'saadhe sadhe saade sade saadhey साढे साडे',
   SAVA: 'sava sawa savva सवा',
   PAUNE: 'paune pauney pone paun पौने पौन',
@@ -184,6 +186,8 @@ const REWRITES = [
   [/ HALF past (\d+)(?= )/g, ' $1h30'],
   [/ QUARTER past (\d+)(?= )/g, ' $1h15'],
   [/ QUARTER to(?= \d)/g, ' PAUNE'],
+  [/ 3 QUARTER (?:of )?(?:an? )?(?=HOUR )/g, ' 0h45 '],
+  [/ (?:an? )?QUARTER (?:of )?(?:an? )?(?=HOUR )/g, ' 0h15 '],
   [/ HALF (?:an? )?(?=HOUR )/g, ' 0h30 '],
   [/ PAUNE (?:1 )?(?=HOUR )/g, ' 0h45 '],
   [/ PAUNE (?=BAJE )/g, ' 12h45 '],

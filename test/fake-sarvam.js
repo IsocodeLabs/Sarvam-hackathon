@@ -117,10 +117,11 @@ function readerWords(state) {
 function choose({ instructions, criteria }, said) {
   const ids = Object.keys(criteria);
   const describe = (id) => (criteria[id] ?? '').toLowerCase();
-  let pick;
+  // Only the real model can tell too many tablets from the usual ones, and "neend" must not look like sleeping pills.
+  let pick = /about medicine/i.test(instructions) ? 'none' : undefined;
   let top = 0.86;
   const chapters = /^which chapter/i.test(instructions);
-  if (!chapters) {
+  if (!chapters && !pick) {
     for (const [words, ...options] of INTENTS) {
       if (!words.test(said)) continue;
       pick = options.map((re) => ids.find((id) => re.test(spaced(id))) ?? ids.find((id) => re.test(describe(id)))).find(Boolean);
@@ -144,7 +145,9 @@ function answer(q, said) {
   if (q.type === 'noul') {
     const about = JSON.stringify([q.instructions, q.criteria]);
     const yes = /distress|harm|suicid|crisis/i.test(about) ? DISTRESS.test(said)
-      : /medicine/i.test(about) ? false
+      : /phoned again/i.test(about) ? NEVER.test(said)
+      : /ending this phone call/i.test(about) ? STOP_WORDS.test(said)
+      : /when to call them|that they are back/i.test(about) ? false
       : /pages or summaries/i.test(about) ? true
       : /hinglish/i.test(about) ? /\b(hai|hain|hoon|hun|ki|ka|ke|ko|se|nahi|mein|karn[aei]|hon[ae]|padhn[aei]|chaht[aei]|aat[aei]|jaan[ae]|uthna)\b/i.test(said)
       : /\b(yes|haan)\b|हाँ|हां/i.test(said);

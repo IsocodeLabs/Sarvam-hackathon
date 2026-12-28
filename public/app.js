@@ -7,13 +7,13 @@ const REASONS = [
   ['money', 'Money and career'],
   ['health', 'Health'],
   ['relationships', 'Relationships'],
-  ['story', 'I wanted the story'],
   ['other', 'Something else'],
 ];
-const PLAN_LINES = {
-  read: () => 'You read here whenever you like, and I never call you.',
-  sure: (n) => `I call at your time and remind you once if you miss it, never more than ${n} calls a day.`,
-  plus: (n) => `I call up to ${n} times a day and push back a little on excuses, but never after you say stop.`,
+const STARTED_FOR = { money: 'money and career', health: 'your health', relationships: 'your relationships', story: 'the story' };
+const PLANS = {
+  sure: ['Yes, call me', (n) => `I call at your time and remind you once if you miss it, never more than ${n} calls a day.`],
+  plus: ['Yes, and push me', (n) => `I call up to ${n} times a day and push back a little on excuses, but never after you say stop.`],
+  read: ['No calls', () => 'You read here whenever you like, and I never call you.'],
 };
 const NOTE_LABELS = {
   reason: 'Why you started',
@@ -24,6 +24,7 @@ const NOTE_LABELS = {
 };
 const ICONS = {
   back: 'M15 5l-7 7 7 7',
+  next: 'M9 5l7 7-7 7',
   plus: 'M12 5v14M5 12h14',
   play: 'M7 4.5v15l12-7.5z',
   pause: 'M8.5 5v14M15.5 5v14',
@@ -33,11 +34,13 @@ const ICONS = {
 
 let me = null;
 let config = null;
-let draft = {};
-let tzSent = false;
+let draft = JSON.parse(sessionStorage.getItem('draft') ?? '{}'); // so a reload in the middle of the start loses nothing
 let renderId = 0;
+let leaving = null; // saves what was typed on the screen being left
 
 /* ---------- small helpers ---------- */
+
+const keepDraft = () => sessionStorage.setItem('draft', JSON.stringify(draft));
 
 function h(tag, props, ...kids) {
   const el = document.createElement(tag);
@@ -61,7 +64,7 @@ function icon(name) {
   return svg;
 }
 
-const heading = (text) => h('h1', { tabindex: '-1' }, text);
+const heading = (text, lang) => h('h1', { tabindex: '-1', lang }, text);
 const button = (text, props, ...before) => h('button', { type: 'button', class: 'btn', ...props }, ...before, text);
 const link = (text, href, cls = 'btn', ...before) => h('a', { class: cls, href }, ...before, text);
 
@@ -83,12 +86,13 @@ async function api(path, { method = 'GET', body, keepalive } = {}) {
       : 'You are offline. Connect to the internet, then try again.');
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new Error(data?.error || 'Something went wrong on our side. Wait a moment, then try again.');
+  if (!res.ok || !data) throw Object.assign(new Error(data?.error || 'Something went wrong on our side. Wait a moment, then try again.'), { status: res.status });
   return data;
 }
 
 let closeToast = () => {};
-function toast(text, label, action, after) {
+// One that `stays` holds what must not be missed: it goes only when it is pressed or a newer one comes.
+function toast(text, label, action, { after, stays } = {}) {
   closeToast();
   const hide = (acted) => {
     clearTimeout(timer);
@@ -98,10 +102,10 @@ function toast(text, label, action, after) {
     if (hadFocus) main.querySelector('h1')?.focus({ preventScroll: true });
     if (!acted) after?.();
   };
-  const timer = setTimeout(hide, 4000);
+  const timer = !stays && setTimeout(hide, label ? 8000 : 4000); // longer when there is something to press
   closeToast = () => hide();
   toastBox.append(h('span', null, text));
-  if (label) toastBox.append(button(label, { class: 'btn quiet', onclick: () => { hide(true); action(); } }));
+  if (label) toastBox.append(button(label, { class: `btn quiet${stays ? ' stays' : ''}`, onclick: () => { hide(true); action(); } }));
 }
 
 // Ignores a second press while the first is still running.
@@ -154,10 +158,10 @@ const options = (list, selected) => list.map(({ id, label }) => h('option', { va
 // The demo books come with a drawn cover next to their chapter pictures; the API only names the pictures.
 const cover = (book) => (book.image
   ? h('img', {
-    class: 'cover-art', src: `/img/books/${book.id}/cover.svg`, alt: '',
+    class: 'cover-art', src: `/img/books/${book.bookId ?? book.id}/cover.svg`, alt: '',
     onerror: ({ currentTarget: img }) => { if (img.getAttribute('src') !== book.image.src) img.src = book.image.src; },
   })
-  : h('span', { class: 'cover-art blank', 'aria-hidden': 'true' }, book.title));
+  : h('span', { class: 'cover-art blank', lang: book.language, 'aria-hidden': 'true' }, book.title));
 
 /* ---------- words for numbers and dates ---------- */
 
@@ -175,8 +179,11 @@ const percentRead = (percent) => (percent < 1 ? 'just started' : `${Math.round(p
 const bitTime = (bit) => about(bit.words / 150);
 
 // Uploaded books often name their headings "Chapter 4" already.
-const isNumbered = (title) => /^(chapter|part|page)\b|^(अध्याय|भाग)|^[ivxlcdm\d]+\.?$/i.test(title);
+const isNumbered = (title) => /^(chapter|part|page|before)\b|^(अध्याय|भाग)|^[ivxlcdm\d]+([.:)]\s|\.?$)/i.test(title);
 const chapterName = (index, title) => (isNumbered(title) ? title : `Chapter ${index + 1}, ${title}`);
+// An added book without chapters has one, named after the book.
+const chapterLabel = (book, { chapter, chapterTitle }) => (chapterTitle === book.title ? book.author
+  : isNumbered(chapterTitle) ? book.title : `${book.title}, chapter ${chapter + 1}`);
 
 function when(ms) {
   const timeZone = me.user.tz;
@@ -191,24 +198,24 @@ function when(ms) {
 // Why there is no voice for now: no key on this server, or the reason the server gives.
 const voiceOff = () => (config.live ? me.voiceOff : 'Voice is off on this server, so there are no calls or reading aloud. Reading still works.');
 
-const nextCallText = () => {
-  if (voiceOff()) return voiceOff();
-  if (me.nextCallAt) return `I will call ${when(me.nextCallAt)}.`;
-  return me.user.plan === 'read' ? 'No calls. You are on the Read plan.' : 'No call is planned right now.';
-};
+const nextCallText = () => (voiceOff() ? 'No calls for now.'
+  : me.nextCallAt && me.nextCallAt <= Date.now() ? 'I am about to call you.'
+  : me.nextCallAt && me.nextCallAt <= Date.now() ? 'I am about to call you.'
+  : me.nextCallAt ? `I will call ${when(me.nextCallAt)}.`
+  : me.user.plan === 'read' ? 'I will not call you.' : 'No call is planned right now.');
 
 /* ---------- routes ---------- */
 
 const activeBook = () => me.books.find((book) => book.id === me.user.activeUserBookId && book.status !== 'dropped');
 
+// Asked every time, because an open app may travel and calls must keep to the hours of the new place.
+const zoneHere = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 async function load() {
   me = await api('/me');
   config ??= await api('/config');
-  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
-  if (!tzSent && timeZone) {
-    if (timeZone !== me.user.tz) me = await api('/me', { method: 'PATCH', body: { tz: timeZone } });
-    tzSent = true;
-  }
+  // Some browsers report a zone the server does not know. That must not keep anyone from reading.
+  if (me.user.tz !== zoneHere()) me = await api('/me', { method: 'PATCH', body: { tz: zoneHere() } }).catch(() => me);
   startCalls();
 }
 
@@ -225,8 +232,12 @@ function redirect(path) {
 async function render(moveFocus = true) {
   const id = ++renderId;
   stopListening();
+  keepSpot();
+  const saved = leaving?.();
+  leaving = null;
+  if (moveFocus && toastBox.querySelector('button:not(.stays)')) closeToast(); // an Undo belongs to the screen it was made on
   let [name, step = ''] = location.hash.replace(/^#\/?/, '').split('/');
-  if (!Object.hasOwn(SCREENS, name)) name = 'today';
+  if (!Object.hasOwn(SCREENS, name)) name = 'read';
   for (const a of nav.querySelectorAll('a')) {
     if (a.getAttribute('href') === `#/${name}`) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -237,11 +248,12 @@ async function render(moveFocus = true) {
   }, 300);
   let nodes;
   try {
+    await saved; // so that Books shows what was typed a moment ago
     // The middle steps of the start screen already have all they need.
     if (!me || name !== 'start' || step === '' || step === 'when') await load();
     nodes = await SCREENS[name](step);
   } catch (err) {
-    nodes = [h('section', { class: 'message' },
+    nodes = [h('section', { class: 'message panel glass' },
       heading('That did not load'),
       h('p', null, err.message),
       button('Try again', { class: 'btn primary', onclick: () => render() }))];
@@ -250,7 +262,10 @@ async function render(moveFocus = true) {
   clearTimeout(slow);
   if (id !== renderId || !nodes) return;
   nav.hidden = !me || name === 'start';
+  keepDraft();
+  document.body.dataset.screen = step ? `${name}-${step}` : name;
   show(nodes, moveFocus);
+  if (name === 'read') backToSpot();
 }
 
 function show(nodes, moveFocus = true) {
@@ -273,61 +288,63 @@ async function start(step) {
   return step ? redirect('start') : pickBook();
 }
 
-function stepForm({ step, title, lead, back, next, submit }, ...fields) {
+const stepBack = (back) => back != null && h('p', { class: 'step-back' }, link('Back', `#/${back}`, 'btn quiet', icon('back')));
+
+// One question, and a tap on an answer is all it takes. `onpick` returns the next screen.
+function stepTaps({ title, lead, back, items, onpick }, ...more) {
   const error = h('p', { class: 'form-error', role: 'alert' });
-  const wait = h('p', { class: 'form-wait', role: 'status' });
-  const send = h('button', { class: 'btn primary', type: 'submit' }, next);
-  const onsubmit = (event) => {
-    event.preventDefault();
+  const list = h('ul', { class: 'choices' });
+  // The whole list waits, so a second tap on another answer cannot overtake the first.
+  const pick = (value) => act(list, async () => {
     const id = renderId;
     error.textContent = '';
-    act(send, async () => {
-      const slow = setTimeout(() => { wait.textContent = 'One moment'; }, 300);
-      try {
-        const path = await submit(new FormData(form));
-        if (id === renderId) go(path);
-      } finally {
-        clearTimeout(slow);
-        wait.textContent = '';
-      }
-    }, (message) => { error.textContent = message; });
-  };
-  const form = h('form', { class: 'step', onsubmit },
-    h('div', { class: 'step-top' },
-      back != null && link('Back', `#/${back}`, 'btn quiet', icon('back')),
-      h('span', null, `Step ${step} of 4`)),
+    const path = await onpick(value);
+    if (path && id === renderId) go(path);
+  }, (message) => { error.textContent = message; });
+  list.append(...items.map(({ value, title: name, text, current, lang }) => h('li', null,
+    h('button', { type: 'button', class: 'choice', 'aria-current': current && 'true', onclick: () => pick(value) },
+      h('span', null, h('span', { class: 'choice-title', lang }, name), text && h('span', { class: 'choice-text' }, text)),
+      icon('next')))));
+  return [h('section', { class: 'step panel glass' },
+    stepBack(back),
     heading(title),
-    h('p', { class: 'lead' }, lead),
-    ...fields,
-    h('div', { class: 'step-actions' }, h('div', { class: 'form-line' }, error, wait), send));
-  return [form];
+    h('p', { class: 'lead soft' }, lead),
+    ...more.map((make) => make(pick)),
+    list,
+    error)];
+}
+
+// Picking a book they already have goes on from their place. Only a new book starts with the questions.
+async function carryOn({ id, status }) {
+  if (status !== 'reading') await api(`/userbooks/${id}`, { method: 'PATCH', body: { status: 'reading' } });
+  await api(`/userbooks/${id}/activate`, { method: 'POST' });
+  go('read');
 }
 
 async function pickBook() {
-  draft.more = null;
+  draft = {};
   const library = await api('/library');
-  const selected = draft.book?.id ?? library[0]?.id;
-  return stepForm({
-    step: 1,
-    title: 'Which book did you stop reading?',
-    lead: 'Pick one you gave up on. Read on from there, 3 minutes at a time. If you stop, your book calls and reads to you.',
-    back: me.books.length ? 'today' : null,
-    next: 'Next',
-    submit(data) {
-      draft = { book: library.find((book) => book.id === data.get('book')) };
-      return 'start/where';
-    },
-  },
-  h('fieldset', { class: 'covers' },
-    h('legend', { class: 'sr' }, 'Books'),
-    library.map((book) => h('label', { class: 'cover' },
-      cover(book),
-      h('span', { class: 'cover-row' },
-        h('input', { type: 'radio', name: 'book', value: book.id, required: true, checked: book.id === selected }),
-        h('span', null,
-          h('span', { class: 'choice-title' }, book.title),
-          h('span', { class: 'choice-text' }, book.author)))))),
-  link('Add your own book', '#/start/own', 'btn wide', icon('plus')));
+  return [h('section', { class: 'hero' },
+    me.books.length > 0 && stepBack('books'),
+    h('h1', { tabindex: '-1' }, 'The book you stopped reading ', h('u', null, 'calls you back.')),
+    h('p', { class: 'lead' }, 'Pick one you gave up on. Get the next 3 minutes of it, read or read aloud to you.'),
+    h('div', { class: 'shelf' },
+      library.map((book) => {
+        const mine = me.books.find(({ bookId, status }) => bookId === book.id && status !== 'finished');
+        const pick = () => act(btn, async () => {
+          if (mine) return carryOn(mine);
+          const id = renderId;
+          draft = { book };
+          const path = await firstStep();
+          if (id === renderId) go(path);
+        });
+        const btn = h('button', { type: 'button', class: 'book', onclick: pick },
+          cover(book),
+          h('span', { class: 'book-name' }, book.title),
+          h('span', { class: 'choice-text' }, mine ? `${percentRead(mine.percent)}, carry on` : book.author));
+        return btn;
+      }),
+      h('a', { class: 'book own', href: '#/start/own' }, h('span', { class: 'cover-art' }, icon('plus')), h('span', { class: 'book-name' }, 'Your own book'), h('span', { class: 'choice-text' }, 'PDF, text or photos'))))];
 }
 
 // Phone photos are 3 to 5 MB each and the server takes 25 MB in all. 2000 px is plenty to read a page.
@@ -345,7 +362,9 @@ async function smaller(file) {
 }
 
 function ownBook() {
-  const { title: bookTitle, author, kind = 'nonfiction', partial } = draft.more ?? {};
+  const { title: bookTitle, author, kind = 'nonfiction', language, partial } = draft.more ?? {};
+  const nextPage = partial?.nextPage;
+  let named = ''; // the title taken from the file, so that picking another file may change it
   const files = h('input', {
     type: 'file', name: 'file', required: true, multiple: true,
     // Naming only these two picture types makes iPhones hand over their HEIC photos as JPEG.
@@ -354,10 +373,19 @@ function ownBook() {
       const list = [...files.files];
       const mixed = list.length > 1 && !list.every((file) => file.type.startsWith('image/'));
       files.setCustomValidity(mixed ? 'Choose one PDF, one text file, or only page photos.'
-        : list.length > 20 ? 'Choose 20 photos or fewer.' : '');
+        : list.length > 20 ? 'Choose 20 photos or fewer.'
+        : list.some((file) => !file.type.startsWith('image/') && file.size > 25 * 1024 * 1024) ? 'That is over 25 MB. We read only 20 pages at a time, so save those pages as a smaller PDF, or add photos of them.'
+        : list.some((file) => file.type === 'text/plain' && file.size > 5 * 1024 * 1024) ? 'That text file is over 5 MB. Use a smaller one.' : '');
       files.reportValidity();
+      const [first] = list;
+      if (name.value === named) name.value = named = !first || first.type.startsWith('image/') ? '' : first.name.replace(/\.\w+$/, '').replace(/[_-]+/g, ' ');
+      fromField.hidden = from.disabled = !/pdf$/i.test(first?.type || first?.name);
     },
   });
+  const name = h('input', { type: 'text', name: 'title', required: true, maxlength: 200, autocomplete: 'off', value: bookTitle });
+  const from = h('input', { type: 'number', name: 'startPage', required: true, min: 1, step: 1, value: nextPage ?? 1, inputmode: 'numeric', disabled: !nextPage });
+  const fromField = field('Start page of the PDF', from, 'The page where you stopped. I read 20 pages from there.');
+  fromField.hidden = !nextPage;
   const status = h('span', { role: 'status' });
   const elapsed = h('span', { class: 'num', 'aria-hidden': 'true' });
   const kinds = choices('kind', 'Kind of book', [
@@ -365,47 +393,60 @@ function ownBook() {
     { value: 'fiction', title: 'Fiction' },
   ], { selected: kind, cls: 'choices pair' });
 
-  return stepForm({
-    step: 1,
-    title: 'Add your own book',
-    lead: 'Only add a book you own. No other reader can see it. PDFs and photos are read by Sarvam, which may keep them for up to 45 days.',
-    back: 'start',
-    next: 'Read my pages',
-    async submit(data) {
+  const error = h('p', { class: 'form-error', role: 'alert' });
+  const send = h('button', { class: 'btn primary wide', type: 'submit' }, 'Read my pages');
+  const form = h('form', {
+    class: 'step panel glass',
+    onsubmit: (event) => {
+      event.preventDefault();
+      error.textContent = '';
       const id = renderId;
-      const began = Date.now();
-      const tick = () => {
-        const seconds = Math.floor((Date.now() - began) / 1000);
-        elapsed.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-      };
-      status.textContent = 'Reading your pages. This can take a few minutes, so keep this screen open.';
-      tick();
-      const timer = setInterval(tick, 1000);
-      try {
-        const pages = data.getAll('file');
-        data.delete('file');
-        for (const page of pages) data.append('file', await smaller(page));
-        const { bookId, title, chapters, missing } = await api('/books/upload', { method: 'POST', body: data });
-        // They may have gone on with another book while the pages were being read.
-        if (id === renderId) draft = { book: { id: bookId, title, chapters, missing } };
-        return 'start/where';
-      } finally {
-        clearInterval(timer);
-        status.textContent = elapsed.textContent = '';
-      }
+      act(send, () => upload(id), (message) => { if (id === renderId) error.textContent = message; else toast(message); });
     },
   },
+  stepBack(draft.more ? 'books' : 'start'),
+  heading(draft.more ? 'Add the next pages' : 'Add your own book'),
+  h('p', { class: 'lead soft' }, 'Only add a book you own. No other reader can see it. PDFs and photos are read by Sarvam, which may keep them for up to 45 days.'),
   field('Pages', files, 'One PDF, one text file, or up to 20 page photos in reading order.'),
-  field('Title', h('input', { type: 'text', name: 'title', required: true, maxlength: 200, autocomplete: 'off', value: bookTitle })),
-  field('Author', h('input', { type: 'text', name: 'author', maxlength: 200, autocomplete: 'off', value: author })),
+  field('Title', name),
+  field('Author, if you know', h('input', { type: 'text', name: 'author', maxlength: 200, autocomplete: 'off', value: author })),
   kinds,
-  h('div', { class: 'two' },
-    field('Start page', h('input', { type: 'number', name: 'startPage', required: true, min: 1, step: 1, value: partial?.nextPage ?? 1, inputmode: 'numeric' })),
-    field('Language of the book', h('select', { name: 'language', required: true },
-      h('option', { value: '' }, 'Choose the language'),
-      options(config.languages.filter(({ id }) => id !== 'hinglish'))))),
-  h('p', { class: 'hint' }, 'For a PDF, give the page where you stopped. I read 20 pages from there.'),
-  h('p', { class: 'reading-status' }, status, elapsed));
+  fromField,
+  field('Language of the book', h('select', { name: 'language', required: true },
+    h('option', { value: '' }, 'Choose the language'),
+    options(config.languages.filter(({ id }) => id !== 'hinglish'), language))),
+  h('div', { class: 'form-line' }, h('p', { class: 'reading-status' }, status, elapsed), error),
+  send);
+
+  async function upload(id) {
+    const began = Date.now();
+    const tick = () => {
+      const seconds = Math.floor((Date.now() - began) / 1000);
+      elapsed.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    };
+    status.textContent = 'Reading your pages. This can take a few minutes, so keep Adhoori open.';
+    tick();
+    const timer = setInterval(tick, 1000);
+    try {
+      const data = new FormData(form);
+      const pages = data.getAll('file');
+      data.delete('file');
+      for (const page of pages) data.append('file', await smaller(page));
+      const { bookId, title, chapters, missing } = await api('/books/upload', { method: 'POST', body: data });
+      // They may have gone on with another book while the pages were being read.
+      if (id !== renderId) {
+        if (location.hash === '#/start') await render(false); // the shelf they are looking at gets it too
+        return toast(`${title} is ready. You will find it in Books, under Add another book.`);
+      }
+      draft = { book: { id: bookId, title, chapters, missing, kind: data.get('kind'), language: data.get('language') } };
+      const path = await firstStep();
+      if (id === renderId) go(path);
+    } finally {
+      clearInterval(timer);
+      status.textContent = elapsed.textContent = '';
+    }
+  }
+  return [form];
 }
 
 const missingText = (pages) => {
@@ -415,90 +456,94 @@ const missingText = (pages) => {
     : `I could not read pages ${list}, so they are left out. Add the book again with clearer copies to include them.`;
 };
 
+const toChapters = (book) => book.chapters.map(({ title }, index) => ({ value: index, title: chapterName(index, title), lang: book.language }));
+
 function whereStopped() {
-  const { chapters, missing } = draft.book;
-  return stepForm({
-    step: 2,
+  const { book } = draft;
+  return stepTaps({
     title: 'Where did you stop?',
     lead: 'A rough guess is fine. You carry on from the start of that chapter.',
     back: 'start',
-    next: 'Next',
-    submit(data) {
-      draft.chapter = Number(data.get('chapter'));
-      return 'start/why';
+    items: toChapters(book).map((item) => ({ ...item, current: item.value === draft.chapter })),
+    onpick(chapter) {
+      draft.chapter = chapter;
+      return afterChapter();
     },
-  },
-  missing?.length > 0 && h('div', { class: 'notice' }, h('p', null, missingText(missing))),
-  choices('chapter', 'Chapters',
-    chapters.map(({ title }, index) => ({ value: index, title: chapterName(index, title) })),
-    { selected: draft.chapter ?? 0 }));
+  }, () => book.missing?.length > 0 && h('p', null, missingText(book.missing)));
+}
+
+// A book with one chapter has no place to choose, but pages that could not be read are named there.
+const firstStep = () => (draft.book.chapters.length > 1 || draft.book.missing?.length ? 'start/where' : afterChapter());
+const beforeWhy = () => (draft.book.chapters.length > 1 ? 'start/where' : 'start');
+// Nobody starts a story for their career, so a story does not ask why.
+const afterChapter = () => (draft.book.kind === 'fiction' ? startBook('story', '') : 'start/why');
+
+// Someone who has read here before has already said when to call.
+const lastStep = () => (me.books.some(({ lastReadAt }) => lastReadAt) ? 'read' : 'start/when');
+
+async function startBook(reasonKind, reasonText) {
+  const mine = draft;
+  const body = { bookId: draft.book.id, chapter: draft.chapter ?? 0, reasonKind, reasonText };
+  const { userBook, suggestion } = await api('/books/start', { method: 'POST', body });
+  Object.assign(mine, body, { userBook, suggestion });
+  return suggestion ? 'start/offer' : lastStep();
 }
 
 function whyStarted() {
-  return stepForm({
-    step: 3,
+  const words = h('input', { type: 'text', name: 'reasonText', maxlength: 500, autocomplete: 'off', value: draft.reasonText, oninput: () => { draft.reasonText = words.value; keepDraft(); } });
+  return stepTaps({
     title: 'Why did you start it?',
-    lead: 'I will bring this up on the day you feel like giving up again.',
-    back: 'start/where',
-    next: 'Next',
-    async submit(data) {
-      const mine = draft;
-      const body = {
-        bookId: draft.book.id,
-        chapter: draft.chapter ?? 0,
-        reasonKind: data.get('reasonKind'),
-        reasonText: data.get('reasonText').trim(),
-      };
-      const { userBook, suggestion } = await api('/books/start', { method: 'POST', body });
-      Object.assign(mine, body, { userBook, suggestion });
-      return suggestion ? 'start/offer' : 'start/when';
-    },
-  },
-  choices('reasonKind', 'Reasons', REASONS.map(([value, title]) => ({ value, title })), { selected: draft.reasonKind }),
-  field('In your own words, if you like', h('input', {
-    type: 'text', name: 'reasonText', maxlength: 300, autocomplete: 'off', value: draft.reasonText,
-  })));
+    lead: 'I will remind you of this on the day you feel like giving up again.',
+    back: beforeWhy(),
+    items: REASONS.map(([value, title]) => ({ value, title, current: value === draft.reasonKind })),
+    onpick: (reasonKind) => startBook(reasonKind, words.value.trim()),
+  }, (pick) => h('form', { class: 'or', onsubmit: (event) => { event.preventDefault(); if (words.value.trim()) pick('other'); else words.focus(); } },
+    field('Say it in your own words, or tap one below', words),
+    h('button', { class: 'btn ink', type: 'submit' }, 'Next')));
 }
 
 function offerChapter() {
-  const { book, chapter, suggestion, userBook } = draft;
-  return stepForm({
-    step: 3,
+  const { book, chapter, suggestion, userBook } = draft; // never for a story, because it takes a reason
+  const all = toChapters(book);
+  return stepTaps({
     title: 'One chapter fits your reason',
-    lead: 'You can jump to it, or carry on from where you stopped.',
+    lead: 'Jump to it, or carry on from where you stopped.',
     back: 'start/why',
-    next: 'Next',
-    async submit(data) {
-      await api(`/userbooks/${userBook.id}`, { method: 'PATCH', body: { chapter: Number(data.get('chapter')) } });
-      return 'start/when';
+    items: [
+      { ...all[suggestion.chapter], text: 'Fits why you started' },
+      { ...all[chapter], text: 'Where you stopped' },
+    ],
+    async onpick(to) {
+      await api(`/userbooks/${userBook.id}`, { method: 'PATCH', body: { chapter: to } });
+      return lastStep();
     },
-  },
-  choices('chapter', 'Chapters', [
-    { value: chapter, title: chapterName(chapter, book.chapters[chapter].title), text: 'Where you stopped' },
-    { value: suggestion.chapter, title: chapterName(suggestion.chapter, suggestion.title), text: 'Fits why you started' },
-  ], { selected: chapter }));
+  });
 }
+
+const plusIsFine = () => ask({
+  title: 'Are you sure?',
+  text: `ReadSure+ means up to ${config.plans.find(({ id }) => id === 'plus').callsPerDay} calls a day, and I will argue a little when you make an excuse. Saying “stop” always works.`,
+  yes: 'Yes, call me',
+  no: 'Not now',
+});
+
+const planItems = () => Object.entries(PLANS).map(([id, [title, line]]) => {
+  const { label, callsPerDay } = config.plans.find((plan) => plan.id === id);
+  return { value: id, title, text: `${label}: ${line(callsPerDay)}` };
+});
 
 // Choosing ReadSure+ always asks first; `onpick` runs only for a choice that stands.
 function planChoices(onpick) {
-  let last = me.user.plan;
-  const group = choices('plan', 'Plans', config.plans.map(({ id, label, callsPerDay }) => (
-    { value: id, title: label, text: PLAN_LINES[id](callsPerDay) })), {
-    selected: last,
+  const group = choices('plan', 'Shall I call you?', planItems(), {
+    selected: me.user.plan,
     async onchange({ target }) {
       const pick = target.value;
-      if (pick === 'plus' && !await ask({
-        title: 'Are you sure?',
-        text: `ReadSure+ means up to ${config.plans.find(({ id }) => id === 'plus').callsPerDay} calls a day, and I will argue a little when you make an excuse. Saying “stop” always works.`,
-        yes: 'Yes, call me',
-        no: 'Not now',
-      })) {
-        const previous = group.querySelector(`[value="${last}"]`);
+      if (pick === 'plus' && !await plusIsFine()) {
+        const previous = group.querySelector(`[value="${me.user.plan}"]`);
         previous.checked = true;
         previous.focus();
         return;
       }
-      last = pick;
       onpick(pick);
     },
   });
@@ -510,33 +555,32 @@ const timeInput = (props) => h('input', {
   value: me.user.sessionTime, disabled: me.user.plan === 'read', ...props,
 });
 
+const langSelect = (props) => h('select', { name: 'lang', ...props }, options(config.languages, me.user.lang));
+
 function whenToCall() {
-  const time = timeInput();
-  return stepForm({
-    step: 4,
-    title: 'When should I call?',
-    lead: 'Pick how much of a push you want. You can change it any day.',
-    next: 'Start reading',
-    async submit(data) {
-      // A disabled time field is not sent, so the Read plan leaves the saved time alone.
-      me = await api('/me', { method: 'PATCH', body: Object.fromEntries(data) });
+  const time = timeInput({ disabled: false });
+  const lang = langSelect();
+  return stepTaps({
+    title: 'Shall I call you?',
+    lead: 'On a day you do not read, your book rings and reads you the next 3 minutes.',
+    back: draft.book && (draft.book.kind === 'fiction' ? beforeWhy() : 'start/why'),
+    items: planItems(),
+    async onpick(plan) {
+      if (plan !== 'read' && !time.reportValidity()) throw new Error(`Pick a time between ${windowText()}.`);
+      if (plan === 'plus' && !await plusIsFine()) return null;
+      // The tap that says "call me" is the moment to ask for a way to ring when the app is closed. Nobody has to answer it.
+      if (plan !== 'read' && canAsk()) allowRings().then(() => main.querySelector('.next-call')?.replaceWith(nextCallRow()), () => {});
+      me = await api('/me', { method: 'PATCH', body: { plan, lang: lang.value, ...(plan !== 'read' && { sessionTime: time.value }) } });
       draft = {};
-      return 'today';
+      return 'read';
     },
-  },
-  planChoices((plan) => { time.disabled = plan === 'read'; }),
-  field('Call time', time, `Calls come only between ${windowText()}.`),
-  h('p', { class: 'hint' }, !voiceOff()
-    ? 'Calls ring while Adhoori is open. To hear them when it is closed, allow notifications in Plan.'
-    : nextCallText()));
+  }, () => h('div', { class: 'two' }, field('Every day at', time), field('We talk in', lang)),
+  () => voiceOff() && h('p', { class: 'hint' }, voiceOff()));
 }
 
-/* ---------- today ---------- */
+/* ---------- read ---------- */
 
-const nextCallRow = () => h('div', { class: 'side-block' },
-  h('h2', null, 'Next call'),
-  h('p', null, nextCallText()),
-  link('Change', '#/plan', 'text-link'));
+const nextCallRow = () => h('div', { class: 'next-call glass' }, h('p', null, nextCallText(), me.nextCallAt && !voiceOff() && !canRing() && ' It rings only while Adhoori is open.'), link('Change', '#/calls', 'text-link'));
 
 const nextPages = (book, cls) => button(
   `Add the next pages${book.partial.nextPage ? `, from page ${book.partial.nextPage}` : ''}`,
@@ -546,39 +590,60 @@ const nextPages = (book, cls) => button(
 // An upload may hold only some of the book's pages, and running out of those is not finishing the book.
 const ending = (book, cls) => (book.partial
   ? ['That is all the pages I have', `You have read every page of ${book.title} that you added. Add the next ones to go on.`, nextPages(book, cls)]
-  : [`You finished ${book.title}`, 'The one you had left half-read. Ab adhoori nahi rahi.', link('Pick another book', '#/start', cls)]);
+  : [`You finished ${book.title}`, 'The one you had left half-read. It is not adhoori any more.', link('Pick another book', '#/start', cls)]);
 
 function finishedBook(book) {
   const [title, text, next] = ending(book, 'btn primary');
-  return [h('section', { class: 'message' }, heading(title), h('p', null, text), next)];
+  return [h('section', { class: 'message panel glass' }, heading(title), h('p', { class: 'lead' }, text), next)];
 }
 
 const placeOf = (id, { from }) => `${id} ${from.chapter} ${from.para}`;
 
-async function today() {
+// The paragraph at the top of the screen, so that a look at another page or closing the app does not lose their line.
+function keepSpot() {
+  const paras = [...main.querySelectorAll('.sheet .book-text p')];
+  if (!paras.length || !main.dataset.place) return;
+  const top = paras.findIndex((para) => para.getBoundingClientRect().bottom > 90);
+  localStorage.setItem('spot', top > 0 ? `${main.dataset.place} ${top}` : '');
+}
+
+function backToSpot() {
+  const [, place, top] = localStorage.getItem('spot')?.match(/^(.+) (\d+)$/) ?? [];
+  if (place && place === main.dataset.place) main.querySelectorAll('.sheet .book-text p')[top]?.scrollIntoView();
+}
+
+for (const type of ['pagehide', 'visibilitychange']) addEventListener(type, () => { keepSpot(); if (document.hidden) leaving?.(); }, true);
+
+async function read() {
   delete main.dataset.place;
   if (!me.books.length) return redirect('start');
   const book = activeBook();
   if (!book) {
-    return [h('section', { class: 'message' },
+    return [h('section', { class: 'message panel glass' },
       heading('No book is open right now'),
-      h('p', null, 'Pick up one you left, or start another. Your old ones are in Plan.'),
-      link('Pick a book', '#/start', 'btn primary'))];
+      h('p', { class: 'lead' }, 'Pick up one you left, or start another.'),
+      link('My books', '#/books', 'btn primary'))];
   }
   const { bit, finished, image, hook, progress } = await api(`/userbooks/${book.id}/bit`);
   if (finished) return finishedBook(book);
 
   main.dataset.place = placeOf(book.id, bit);
   const opened = Date.now();
-  const chapter = chapterName(bit.chapter, bit.chapterTitle);
-  const text = h('div', { class: 'book-text', tabindex: '-1' }, bit.paras.map((para) => h('p', null, para)));
-  const listen = listenControl(book.id);
+  const text = h('div', { class: 'book-text', tabindex: '-1', lang: book.language }, bit.paras.map((para) => h('p', null, para)));
+  const listen = listenControl(book.id, `${bit.from.chapter}.${bit.from.para}.${bit.from.para + bit.paras.length}`, () => done.click()); // hearing it to the end is reading it
   const done = button('Done reading', {
     class: 'btn primary wide',
     onclick: () => act(done, async () => {
+      keepSpot(); // for "Not done yet, go back"
       const id = renderId;
       const seconds = Math.round((Date.now() - opened) / 1000);
-      const result = await api(`/userbooks/${book.id}/finish`, { method: 'POST', body: { to: bit.to, seconds } });
+      const result = await api(`/userbooks/${book.id}/finish`, { method: 'POST', body: { to: bit.to, seconds } }).catch((err) => {
+        if (err.status !== 409) throw err;
+      });
+      if (!result) {
+        await render();
+        return toast('You have moved on in this book since. This is where you are now.');
+      }
       stopListening();
       // Neither of these may hide that the bit was saved.
       const [next] = await Promise.all([
@@ -590,7 +655,7 @@ async function today() {
   });
 
   return [
-    me.dropNotice && h('div', { class: 'notice' },
+    me.dropNotice && h('div', { class: 'notice panel glass' },
       h('p', null, me.dropNotice),
       button('Okay', {
         onclick: ({ currentTarget: btn }) => act(btn, async () => {
@@ -599,30 +664,26 @@ async function today() {
           main.querySelector('h1').focus({ preventScroll: true });
         }),
       })),
-    book.lastReadAt && book.daysAway >= 2 && h('div', { class: 'notice' },
-      h('p', null, `Good to see you. You stopped in ${chapter}. Wahin se shuru karein?`),
-      button('Carry on', { onclick: () => { text.scrollIntoView(); text.focus({ preventScroll: true }); } })),
-    h('div', { class: 'today' },
-      h('article', null,
-        image && h('figure', null,
-          h('img', { class: 'chapter-art', src: image.src, alt: image.alt }),
-          h('figcaption', null, image.credit)),
-        h('p', { class: 'eyebrow' }, book.title),
-        heading(chapter),
-        hook && h('p', { class: 'hook' }, hook),
-        h('p', { class: 'meta' }, `${bitTime(bit)} · ${percentRead(progress.percent)}`),
-        !voiceOff()
-          ? h('div', { class: 'actions' }, listen.button, button('Talk about it', { onclick: () => callNow(book.id) }, icon('phone')))
-          : h('p', { class: 'hint' }, voiceOff()),
-        listen.status,
+    h('div', { class: 'read' },
+      h('div', { class: 'side' },
+        h('section', { class: 'chapter panel glass' },
+          image && h('figure', null, h('img', { class: 'chapter-art', src: image.src, alt: image.alt, title: image.credit })),
+          h('p', { class: 'label' }, chapterLabel(book, bit)),
+          heading(bit.chapterTitle, book.language),
+          book.lastReadAt && book.daysAway >= 2
+            ? h('p', { class: 'hook lead' }, 'Good to see you. You stopped here. Shall we go on?')
+            : hook && h('p', { class: 'hook lead' }, hook),
+          h('progress', { class: 'progress', max: 100, value: progress.percent, 'aria-label': 'Read so far' }),
+          h('p', { class: 'meta' }, `${percentRead(progress.percent)}, ${about(progress.minutesLeft)} left in the book`),
+          !voiceOff()
+            ? h('div', { class: 'actions' }, listen.button, button('Call me now', { onclick: () => callNow(book.id) }, icon('phone')))
+            : h('p', { class: 'hint' }, voiceOff()),
+          listen.status)),
+      h('article', { class: 'sheet' },
+        h('p', { class: 'label' }, `Your next bit, ${bitTime(bit)}`),
         text,
         done),
-      h('aside', { 'aria-label': 'Your place and next call' },
-        h('div', { class: 'side-block' },
-          h('h2', null, 'Your place'),
-          h('progress', { max: 100, value: progress.percent, 'aria-label': 'Read so far' }),
-          h('p', null, `${about(progress.minutesLeft)} of reading left`)),
-        nextCallRow())),
+      nextCallRow()),
   ];
 }
 
@@ -635,36 +696,59 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
   const [title, lead, onward] = endsBook ? ending(book, 'btn primary wide') : [
     endsChapter ? 'That chapter is done' : 'That is your bit for today',
     `Your place is saved: ${percentRead(progress.percent)}.`,
-    button('Read the next bit', { class: 'btn primary wide', onclick: () => go('today') }),
+    // Another tab may have opened a different book since.
+    button('Read the next bit', { class: 'btn primary wide', onclick: ({ currentTarget }) => (me.user.activeUserBookId === book.id ? go('read') : act(currentTarget, () => carryOn({ id: book.id, status: 'reading' }))) }),
   ];
 
   const answer = h('textarea', { rows: 3, maxlength: 500 });
-  const saved = h('p', { class: 'hint', role: 'status' });
-  const save = button('Save note', {
-    onclick: () => act(save, async () => {
-      const text = answer.value.trim();
-      if (!text) return answer.focus();
-      await api(`/userbooks/${book.id}/note`, { method: 'POST', body: { kind: idea ? 'tried' : 'stuck', text } });
-      answer.value = '';
-      saved.textContent = 'Saved. You can see or delete it in Memory.';
-    }, (message) => { saved.textContent = message; }),
-  });
+  let kept = '';
+  let noteId = null; // a look at another app saves the answer so far, and the finished one takes its place
+  leaving = () => {
+    const text = answer.value.trim();
+    if (text === kept) return;
+    kept = text;
+    const dropOld = () => {
+      const old = noteId;
+      noteId = null;
+      return old && api(`/memory/${old}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+    };
+    const send = () => api(`/userbooks/${book.id}/note`, { method: 'POST', body: { kind: idea ? 'tried' : 'stuck', text }, keepalive: true })
+      .then(async ({ note }) => {
+        await dropOld();
+        noteId = note.id;
+        toast('Your answer is saved in Books.');
+      }, (err) => {
+        // The server will never take these words, and what it answers may be the number of a helpline.
+        if (err.status < 500) return toast(err.message, 'Okay', () => {}, { stays: true });
+        kept = null; // so that moving on sends it again
+        toast(err.message, 'Try again', send, { stays: true });
+      });
+    return text ? send() : dropOld();
+  };
 
-  return [h('section', { class: 'after' },
-    heading(title),
-    h('p', { class: 'lead' }, lead),
-    h('div', { class: 'after-block' },
+  return [h('div', { class: 'narrow' },
+    h('section', { class: 'panel glass' },
+      heading(title),
+      h('p', { class: 'lead' }, lead),
+      h('div', { class: 'after-next' },
+        !endsBook && next?.bit && [
+          h('p', { class: 'label' }, 'What comes next'),
+          h('p', { class: 'choice-title', lang: book.language }, `${chapterName(next.bit.chapter, next.bit.chapterTitle)}, ${bitTime(next.bit)}`),
+          next.bit.chapter !== bit.chapter && next.hook && h('p', { class: 'soft' }, next.hook),
+        ],
+        onward,
+        button('Not done yet, go back', {
+          class: 'btn quiet wide',
+          onclick: ({ currentTarget }) => act(currentTarget, async () => {
+            await api(`/userbooks/${book.id}`, { method: 'PATCH', body: bit.from });
+            await load();
+            go('read');
+          }),
+        }))),
+    h('section', { class: 'panel glass' },
       h('h2', null, idea ? 'One small thing to try' : 'A question to sit with'),
       h('p', { class: 'prompt' }, prompt),
-      field(idea ? 'How it went, or how you will do it, if you like' : 'Your answer, if you like', answer),
-      h('div', { class: 'save-row' }, save, saved)),
-    h('div', { class: 'after-block' },
-      !endsBook && next?.bit && [
-        h('h2', null, 'What comes next'),
-        h('p', { class: 'next-title' }, `${chapterName(next.bit.chapter, next.bit.chapterTitle)}, ${bitTime(next.bit)}`),
-        next.bit.chapter !== bit.chapter && next.hook && h('p', { class: 'soft' }, next.hook),
-      ],
-      onward),
+      field(idea ? 'How it went, or how you will do it, if you like' : 'Your answer, if you like', answer, 'Saved when you go on. I may ask you about it on a call.')),
     nextCallRow())];
 }
 
@@ -672,6 +756,7 @@ function afterBit(book, bit, { progress, tryThis, askThis, endsChapter, endsBook
 
 const player = new Audio();
 let listening = null;
+let tooSlow;
 
 function stopListening() {
   if (!listening) return;
@@ -681,15 +766,28 @@ function stopListening() {
   player.load();
 }
 
+function oneMoment() {
+  const now = listening;
+  if (!now) return;
+  now.paint('One moment', 'pause');
+  tooSlow = setTimeout(() => {
+    now.failed = true;
+    player.removeAttribute('src');
+    player.load();
+    now.paint('Try again', 'play', 'The voice is slow right now. Try again, or read on yourself.');
+  }, 15000);
+}
+
 function playChunk() {
   const now = listening;
   now.failed = false;
-  now.paint('One moment', 'pause');
-  player.src = `/api/userbooks/${now.id}/listen?chunk=${now.chunk}`;
+  oneMoment();
+  player.src = `/api/userbooks/${now.id}/listen?at=${now.at}&chunk=${now.chunk}`;
   // A blocked autoplay lands here; real failures also fire `error` below.
   player.play().catch(() => { if (listening === now && !now.failed) now.paint('Carry on', 'play'); });
 }
 
+player.addEventListener('waiting', oneMoment);
 player.addEventListener('playing', () => listening?.paint('Pause', 'pause'));
 player.addEventListener('pause', () => { if (!player.ended) listening?.paint('Carry on', 'play'); });
 player.addEventListener('ended', () => {
@@ -708,35 +806,38 @@ player.addEventListener('error', async () => {
   if (now.chunk > 0 && res?.status === 404) {
     listening = null;
     now.paint('Read it to me', 'play', 'That is the end of this bit.');
+    now.ended();
   } else {
     now.paint('Try again', 'play', reason ?? 'The voice stopped. Check your connection, then try again.');
   }
 });
 
-function listenControl(id) {
+function listenControl(id, at, ended) {
   const status = h('p', { class: 'listen-status', role: 'status' });
   const btn = button('Read it to me', {
+    class: 'btn ink',
     onclick: () => {
       if (!listening) {
-        listening = { id, chunk: 0, paint };
+        listening = { id, at, chunk: 0, paint, ended };
         playChunk();
-      } else if (listening.failed) playChunk();
+      } else if (listening.failed || (player.paused && player.readyState < 3)) playChunk();
       else if (player.paused) player.play().catch(() => {});
       else player.pause();
     },
   }, icon('play'));
   function paint(label, iconName, message = '') {
+    clearTimeout(tooSlow);
     btn.replaceChildren(icon(iconName), label);
     status.textContent = message;
   }
   return { button: btn, status };
 }
 
-/* ---------- memory ---------- */
+/* ---------- books, and what is remembered about them ---------- */
 
 const forgotten = new Set();
 
-async function memory() {
+async function books() {
   const { notes, stats } = await api('/memory');
   const list = h('div', { class: 'notes' });
 
@@ -746,7 +847,7 @@ async function memory() {
       books.set(note.bookTitle, [...(books.get(note.bookTitle) ?? []), note]);
     }
     list.replaceChildren(...[...books].map(([title, items]) => h('section', null,
-      h('h2', null, title),
+      h('h3', null, title),
       h('ul', null, items.map((note) => h('li', null,
         h('div', null,
           h('p', null, note.text),
@@ -759,9 +860,9 @@ async function memory() {
     const restore = () => { forgotten.delete(id); draw(); };
     forgotten.add(id);
     draw();
-    toast('Note deleted.', 'Undo', restore, () => {
-      // keepalive: closing the app inside the 4 seconds must still delete it.
-      api(`/memory/${id}`, { method: 'DELETE', keepalive: true }).catch((err) => { restore(); toast(err.message); });
+    toast('Note deleted.', 'Undo', restore, {
+      // keepalive: closing the app inside the 8 seconds must still delete it.
+      after: () => api(`/memory/${id}`, { method: 'DELETE', keepalive: true }).catch((err) => { restore(); toast(err.message); }),
     });
     toastBox.querySelector('button').focus();
   }
@@ -775,25 +876,39 @@ async function memory() {
   ].map(([label, value]) => [label, value.toLocaleString('en-IN')]);
   if (stats.usualTime) numbers.push(['When you usually read', clock(stats.usualTime)]);
 
-  return [h('section', { class: 'memory' },
-    heading('What I remember about you'),
-    h('p', { class: 'lead' }, 'Short notes, so I do not ask you the same thing twice. Audio from calls is not kept. Delete anything you like.'),
-    list,
-    h('dl', { class: 'stats' }, numbers.map(([label, value]) => h('div', null, h('dt', null, label), h('dd', { class: 'num' }, value)))),
-    link('Carry on reading', '#/today', 'btn primary'))];
+  return [
+    h('div', { class: 'page-title' }, heading('My books')),
+    me.books.length > 0 && h('ul', { class: 'my-books' }, me.books.map(bookRow)),
+    h('p', { class: 'add-book' }, link('Add another book', '#/start', 'btn ink', icon('plus'))),
+    h('div', { class: 'columns' },
+      h('section', { class: 'panel glass' },
+        h('h2', null, 'What I remember about you'),
+        h('p', { class: 'soft' }, 'So I never ask you the same thing twice. Audio from calls is not kept. Delete anything you like.'),
+        list),
+      h('div', null,
+        h('section', { class: 'panel glass' },
+          h('h2', null, 'Your numbers'),
+          h('dl', { class: 'stats' }, numbers.map(([label, value]) => h('div', null, h('dt', null, label), h('dd', { class: 'num' }, value))))),
+        h('section', { class: 'panel glass' },
+          h('h2', null, 'Delete everything'),
+          h('p', { class: 'soft' }, 'This removes your books, notes, plan and call history from Adhoori for good.'),
+          button('Delete everything', { class: 'btn danger', onclick: ({ currentTarget }) => act(currentTarget, eraseMe) }))))];
 }
 
 addEventListener('pagehide', () => closeToast());
 
-/* ---------- plan ---------- */
+/* ---------- calls ---------- */
 
-const setting = (title, ...body) => h('section', { class: 'setting' }, h('h2', { tabindex: '-1' }, title), h('div', { class: 'setting-body' }, ...body));
+const setting = (title, ...body) => h('section', { class: 'panel glass' }, h('h2', { tabindex: '-1' }, title), ...body);
 
-async function plan() {
-  const nextLine = h('p', null, nextCallText());
+async function calls() {
+  const nextLine = heading(nextCallText());
   const timeHint = `Between ${windowText()}, your time.`;
   const book = activeBook();
   let timer;
+  const bell = !voiceOff() && h('div', null, await notifications()); // the row inside replaces itself
+  const showBell = () => { if (bell) bell.hidden = me.user.plan === 'read'; }; // nothing rings on Read
+  showBell();
 
   const save = async (body) => {
     try {
@@ -805,6 +920,7 @@ async function plan() {
     plans.querySelector(`[value="${me.user.plan}"]`).checked = true;
     time.value = me.user.sessionTime;
     time.disabled = me.user.plan === 'read';
+    showBell();
     lang.value = me.user.lang;
     nextLine.textContent = nextCallText();
   };
@@ -815,30 +931,52 @@ async function plan() {
       // Typing a time fires once per digit.
       timer = setTimeout(() => { if (time.reportValidity()) save({ sessionTime: time.value }); }, 600);
     },
+    onblur: () => {
+      if (time.checkValidity()) return;
+      clearTimeout(timer);
+      time.value = me.user.sessionTime;
+      toast(`I call only between ${windowText()}, so your time is still ${clock(me.user.sessionTime)}.`);
+    },
   });
-  const lang = h('select', { onchange: () => save({ lang: lang.value }) }, options(config.languages, me.user.lang));
+  const lang = langSelect({ onchange: () => save({ lang: lang.value }) });
 
-  return [h('div', { class: 'plan' },
-    heading('Plan'),
-    setting('Next call', nextLine, !voiceOff() && (book?.status === 'reading'
-      ? button('Call me now', { class: 'btn primary', onclick: () => callNow(book.id) }, icon('phone'))
-      : link('Pick a book', '#/start', 'btn primary'))),
-    setting('How much of a push', plans),
-    setting('Call time', field('Time', time, timeHint)),
-    setting('Language', field('We talk in', lang, 'The book is always read in its own language.')),
-    await notifications(),
-    myBooks(),
-    setting('Delete everything',
-      h('p', null, 'This removes your books, notes, plan and call history from Adhoori for good.'),
-      button('Delete everything', { class: 'btn danger', onclick: ({ currentTarget }) => act(currentTarget, eraseMe) })))];
+  return [h('div', { class: 'calls' },
+    h('section', { class: 'next panel glass' },
+      h('p', { class: 'label' }, 'Next call'),
+      nextLine,
+      voiceOff() && h('p', { class: 'soft' }, voiceOff()),
+      !voiceOff() && (book?.status === 'reading'
+        ? button('Call me now', { class: 'btn primary wide', onclick: () => callNow(book.id) }, icon('phone'))
+        : link('Pick a book', '#/books', 'btn primary wide')),
+      bell),
+    setting('Shall I call you?', plans),
+    setting('When and how', field('Call time', time, timeHint), field('We talk in', lang, 'The book is always read in its own language.')))];
 }
 
 let worker = null;
 
 const base64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 
+const canRing = () => window.Notification?.permission === 'granted';
+const canAsk = () => Boolean(worker) && 'PushManager' in window && window.Notification?.permission === 'default';
+
+// Asks first and at once, because browsers only show the question straight after a tap.
+async function allowRings() {
+  if (await Notification.requestPermission() !== 'granted') return;
+  const ready = await worker.then(() => navigator.serviceWorker.ready)
+    .catch(() => { throw new Error('Notifications could not be set up. Reload the page, then try again.'); });
+  const subscription = await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: config.pushKey })
+    .catch(() => { throw new Error('Your browser could not turn notifications on. Try again in a moment.'); });
+  try {
+    await api('/push', { method: 'POST', body: subscription });
+  } catch (err) {
+    await subscription.unsubscribe();
+    throw err;
+  }
+}
+
 async function notifications() {
-  const say = (text) => setting('Notifications', h('p', null, text));
+  const say = (text, ...more) => h('div', { class: 'rings' }, h('p', { tabindex: '-1' }, text), ...more);
   if (!worker || !('PushManager' in window) || !('Notification' in window)) {
     return say('This browser cannot notify you, so calls ring only while Adhoori is open. On an iPhone, add Adhoori to your Home Screen first.');
   }
@@ -851,68 +989,57 @@ async function notifications() {
   // A server that lost its disk has a new key and no list of phones, so an old subscription would never ring.
   if (key && base64url(key) !== config.pushKey) await saved.unsubscribe().catch(() => {});
   else if (saved && await api('/push', { method: 'POST', body: saved }).catch(() => null)) {
-    return say('On. Your phone or computer will tell you when I call, even if Adhoori is closed. You can turn them off in your browser’s site settings.');
+    return say('Your phone or computer will tell you when I call, even if Adhoori is closed.');
   }
-  const section = setting('Notifications',
-    h('p', null, 'Calls ring only while Adhoori is open, unless you allow notifications.'),
-    button('Allow notifications', { onclick: ({ currentTarget }) => act(currentTarget, allow) }));
-  async function allow() {
-    if (await Notification.requestPermission() === 'granted') {
-      const ready = await worker.then(() => navigator.serviceWorker.ready)
-        .catch(() => { throw new Error('Notifications could not be set up. Reload the page, then try again.'); });
-      const subscription = await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: config.pushKey })
-        .catch(() => { throw new Error('Your browser could not turn notifications on. Try again in a moment.'); });
-      try {
-        await api('/push', { method: 'POST', body: subscription });
-      } catch (err) {
-        await subscription.unsubscribe();
-        throw err;
-      }
-    }
-    const fresh = await notifications();
-    section.replaceWith(fresh);
-    fresh.querySelector('h2').focus({ preventScroll: true });
-  }
-  return section;
+  const row = say('Calls ring only while Adhoori is open, unless you allow notifications.', button('Allow notifications', {
+    onclick: ({ currentTarget }) => act(currentTarget, async () => {
+      await allowRings();
+      const fresh = await notifications();
+      row.replaceWith(fresh);
+      fresh.querySelector('p').focus({ preventScroll: true });
+    }),
+  }));
+  return row;
 }
 
-function myBooks() {
+const bookRow = (() => {
   const change = (work) => async () => {
     await work();
-    // Next call and the main button depend on the open book too.
     await render(false);
-    [...main.querySelectorAll('h2')].find((title) => title.textContent === 'My books')?.focus();
+    (toastBox.querySelector('button') ?? main.querySelector('h1'))?.focus();
   };
   const activate = (id) => api(`/userbooks/${id}/activate`, { method: 'POST' });
   const setStatus = (id, status) => api(`/userbooks/${id}`, { method: 'PATCH', body: { status } });
   const press = (text, work, cls = 'btn') => button(text, { class: cls, onclick: ({ currentTarget }) => act(currentTarget, change(work)) });
+  const readNow = (text, book) => button(text, { onclick: ({ currentTarget }) => act(currentTarget, () => carryOn(book)) });
 
-  const row = (book) => {
+  return (book) => {
     const open = book === activeBook();
     const state = book.status === 'finished' ? (book.partial ? 'All added pages read' : 'Finished')
-      : `${book.status === 'dropped' ? 'Stopped, ' : open ? 'Open now, ' : ''}${percentRead(book.percent)}`;
-    return h('li', null,
-      h('div', null, h('p', { class: 'choice-title' }, book.title), h('p', { class: 'meta' }, state)),
-      h('div', { class: 'row-actions' },
-        book.status === 'finished' && book.partial && nextPages(book, 'btn'),
-        book.status !== 'reading' && press(book.status === 'dropped' ? 'Pick it up again' : 'Read it again', async () => {
-          await setStatus(book.id, 'reading');
-          await activate(book.id);
-        }),
-        book.status === 'reading' && !open && press('Switch to this', () => activate(book.id)),
-        book.status === 'reading' && press('Stop reading', async () => {
-          await setStatus(book.id, 'dropped');
-          const undo = async () => {
-            await setStatus(book.id, 'reading');
-            if (open) await activate(book.id);
-          };
-          toast(`Stopped ${book.title}.`, 'Undo', () => change(undo)().catch((err) => toast(err.message)));
-        }, 'btn quiet')));
+      : book.status === 'dropped' ? 'Stopped' : open ? 'Open now' : 'Waiting for you';
+    return h('li', { class: 'panel glass' },
+      cover(book),
+      h('div', null,
+        h('p', { class: 'label' }, state),
+        h('h2', { lang: book.language }, book.title),
+        h('progress', { class: 'progress', max: 100, value: book.percent, 'aria-label': 'Read so far' }),
+        h('p', { class: 'meta' }, percentRead(book.percent)),
+        STARTED_FOR[book.reasonKind] && h('p', null, `You started it for ${STARTED_FOR[book.reasonKind]}.`),
+        h('div', { class: 'row-actions' },
+          book.status === 'finished' && book.partial && nextPages(book, 'btn'),
+          open && book.status === 'reading' && link('Read', '#/read', 'btn primary'),
+          book.status !== 'reading' && readNow(book.status === 'dropped' ? 'Pick it up again' : 'Read it again', book),
+          book.status === 'reading' && !open && readNow('Read this one', book),
+          book.status === 'reading' && press('Stop', async () => {
+            await setStatus(book.id, 'dropped');
+            const undo = async () => {
+              await setStatus(book.id, 'reading');
+              if (open) await activate(book.id);
+            };
+            toast(`Stopped ${book.title}.`, 'Undo', () => change(undo)().catch((err) => toast(err.message)));
+          }, 'btn quiet'))));
   };
-  return setting('My books',
-    me.books.length > 0 && h('ul', { class: 'book-list' }, me.books.map(row)),
-    link('Start another book', '#/start', 'btn', icon('plus')));
-}
+})();
 
 async function eraseMe() {
   if (!await ask({
@@ -922,29 +1049,29 @@ async function eraseMe() {
     no: 'Keep it',
     danger: true,
   })) return;
+  closeToast(); // a note still waiting to be deleted goes first
   await api('/me', { method: 'DELETE' });
   const registration = await worker?.catch(() => null);
   const subscription = await registration?.pushManager?.getSubscription();
   await subscription?.unsubscribe().catch(() => {});
   me = null;
   draft = {};
-  tzSent = false;
   go('start');
   toast('Everything is deleted.');
 }
 
-/* ---------- calls ---------- */
+/* ---------- ringing and the call screen ---------- */
 
-let calls = null;
+let callUi = null;
 
 // Starts after /api/me, so the ring check cannot create a second reader before the cookie is set.
 async function startCalls() {
-  if (calls) return;
-  calls = {};
+  if (callUi) return;
+  callUi = {};
   try {
     const module = await import('./call-ui.js');
     await module.initCalls({ onChange: refresh });
-    calls = module;
+    callUi = module;
   } catch (err) {
     console.error('Calls did not load', err);
   }
@@ -957,7 +1084,7 @@ new MutationObserver(() => {
 
 function callNow(userBookId) {
   stopListening();
-  if (calls?.startCallNow) calls.startCallNow(userBookId);
+  if (callUi?.startCallNow) callUi.startCallNow(userBookId);
   else toast('Calls did not load. Reload the page to try again.', 'Reload', () => location.reload());
 }
 
@@ -973,7 +1100,7 @@ async function refresh() {
     if (next?.bit && placeOf(id, next.bit) === place && now.user.activeUserBookId === id && now.dropNotice === me.dropNotice
       && now.books[0].bitWords === me.books[0].bitWords) {
       me = now;
-      main.querySelector('aside')?.lastElementChild.replaceWith(nextCallRow());
+      main.querySelector('.next-call')?.replaceWith(nextCallRow());
       return;
     }
   }
@@ -987,12 +1114,20 @@ document.addEventListener('visibilitychange', async () => {
   // A button still at work, such as "Done reading", draws its own next page.
   if (document.hidden || !me || main.querySelector('[aria-disabled="true"]')) return;
   const now = await api('/me').catch(() => null);
-  if (now && me && (now.dropNotice !== me.dropNotice || now.nextCallAt !== me.nextCallAt)) refresh();
+  const moved = now?.user.tz !== Intl.DateTimeFormat().resolvedOptions().timeZone; // they travelled with the app open
+  if (now && me && (moved || now.dropNotice !== me.dropNotice || now.nextCallAt !== me.nextCallAt || now.user.tz !== zoneHere())) refresh();
 });
 
-const SCREENS = { start, today, memory, plan };
+const SCREENS = { start, read, calls, books };
 
 worker = navigator.serviceWorker?.register('/sw.js') ?? null;
 worker?.catch((err) => console.error('Ringing in the background is off', err));
 addEventListener('hashchange', () => render());
+// The address does not change when they tap the place they are in, for example after finishing a bit.
+document.querySelector('.top').addEventListener('click', ({ target }) => {
+  if (target.closest('a')?.hash !== location.hash) return;
+  if (main.dataset.place && main.querySelector('.book-text')) scrollTo(0, 0);
+  else render();
+});
+if (!location.hash) history.replaceState(null, '', '#/read'); // so that tapping Read there is a tap on the same place
 render(false);

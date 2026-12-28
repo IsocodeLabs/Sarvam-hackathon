@@ -9,6 +9,21 @@ export function countWords(text) {
   return text.match(/\S+/g)?.length ?? 0;
 }
 
+// Counting every word of a long book on each request would stop the server for everyone, so the counts stay with the parsed book.
+const counted = new WeakMap();
+function sizesOf(book) {
+  if (!counted.has(book)) counted.set(book, book.chapters.map((c) => c.paras.map(countWords)));
+  return counted.get(book);
+}
+const sum = (numbers) => numbers.reduce((a, b) => a + b, 0);
+
+// All that a list of books needs, without the text. progress() takes it too.
+export function coverOf(book) {
+  const cover = { ...book, chapters: book.chapters.map(({ title, image }) => ({ title, image })) };
+  counted.set(cover, sizesOf(book));
+  return cover;
+}
+
 const SENTENCE_END = /[।॥?!.…]["'”’)\]»]*$/;
 const ABBREVIATION = /^["'“‘(]*(?:Mr|Mrs|Ms|Dr|St|Prof|Rev|Capt|Col|Sr|Jr|No|vs|डॉ|\p{Lu})\.$/u;
 
@@ -37,9 +52,9 @@ export function toParas(text) {
 }
 
 const COUNT = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen'
-  + '|(?:twen|thir|for|fif)ty(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?'
+  + '|(?:twen|thir|for|fif|six|seven|eigh|nine)ty(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?'
   + '|एक|दो|तीन|चार|पाँच|पांच|छह|छः|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस';
-const CHAPTER = new RegExp(`^(?:chapter|अध्याय)\\s+(?:\\d+|[०-९]+|[ivxlc]+|${COUNT})(?![\\p{L}\\p{M}\\p{N}])(.{0,90})$`, 'iu');
+const CHAPTER = new RegExp(`^(?:chapter|अध्याय|भाग)(?:\\s+|\\s*[-–—:]\\s*)(?:\\d+|[०-९]+|[ivxlc]+|${COUNT})(?![\\p{L}\\p{M}\\p{N}])(.{0,90})$`, 'iu');
 const NUMERAL = /^((?:XL|L?X{0,3})(?:IX|IV|V?I{0,3}))(?:\.|[.:)]?\s+(\P{Ll}.{0,80}[^.,;]))?$/u;
 const ROMAN = { I: 1, V: 5, X: 10, L: 50 };
 
@@ -92,9 +107,33 @@ function withoutLicence(text) {
   return book.slice(0, -300) + book.slice(-300).replace(/End of (?:the )?Project Gutenberg[\s\S]*$/i, '');
 }
 
+// Word saves plain text with one line for each paragraph and no empty line between them. Most of its lines end a sentence, few wrapped ones do.
+function withGaps(text) {
+  const lines = text.split('\n').map((line) => line.trim());
+  const filled = lines.filter(Boolean);
+  const oneLineEach = filled.length > 5 && lines.length - filled.length < filled.length / 5
+    && filled.filter((line) => SENTENCE_END.test(line)).length > filled.length / 2;
+  return oneLineEach ? filled.join('\n\n') : text;
+}
+
+// A long text with no chapters still needs places to start from: equal parts of 3,000 words or a little more, 40 at most.
+function toParts(paras) {
+  const sizes = paras.map(countWords);
+  const total = sum(sizes);
+  const count = Math.min(40, Math.floor(total / 3000));
+  if (count < 4) return null;
+  const parts = Array.from({ length: count }, () => []);
+  let words = 0;
+  paras.forEach((para, i) => {
+    parts[Math.floor(words / total * count)].push(para);
+    words += sizes[i];
+  });
+  return parts.map((part, k) => ({ title: `Part ${k + 1} of ${parts.length}`, paras: part }));
+}
+
 export function textToChapters(text, fallbackTitle) {
-  const book = withoutLicence(text);
-  const lines = book.replace(/\r\n?/g, '\n').split('\n').map((line) => line.trim());
+  const book = withGaps(withoutLicence(text).replace(/\r\n?/g, '\n'));
+  const lines = book.split('\n').map((line) => line.trim());
   const headings = findHeadings(lines);
   const starts = new Set(headings.map((h) => h.i));
 
@@ -112,10 +151,10 @@ export function textToChapters(text, fallbackTitle) {
 
   if (!chapters.length) {
     const all = toParas(book);
-    return all.length ? [{ title: fallbackTitle, paras: all }] : [];
+    return toParts(all) ?? (all.length ? [{ title: fallbackTitle, paras: all }] : []);
   }
   const front = toParas(lines.slice(0, headings[0].i).join('\n'));
-  if (countWords(front.join(' ')) >= FRONT_MATTER_WORDS) chapters.unshift({ title: fallbackTitle, paras: front });
+  if (countWords(front.join(' ')) >= FRONT_MATTER_WORDS) chapters.unshift({ title: 'Before the first chapter', paras: front });
   return chapters;
 }
 
@@ -128,12 +167,12 @@ export function nextBit(book, position, targetWords) {
   if (chapter >= book.chapters.length) return null;
 
   const { title, paras } = book.chapters[chapter];
-  const sizes = paras.map(countWords);
+  const sizes = sizesOf(book)[chapter];
   let end = para + 1;
   let words = sizes[para];
   // Stop at whichever paragraph end lands closest to the target.
   while (end < paras.length && Math.abs(words + sizes[end] - targetWords) <= targetWords - words) words += sizes[end++];
-  const left = sizes.slice(end).reduce((a, b) => a + b, 0);
+  const left = sum(sizes.slice(end));
   if (left < targetWords * LEFTOVER) {
     words += left;
     end = paras.length;
@@ -153,11 +192,10 @@ export function nextBit(book, position, targetWords) {
 const parasBefore = (book, position) => book.chapters.flatMap((c, i) =>
   i < position.chapter ? c.paras : i === position.chapter ? c.paras.slice(0, position.para) : []);
 
-const totalWords = (paras) => paras.reduce((sum, p) => sum + countWords(p), 0);
-
 export function progress(book, position) {
-  const total = totalWords(book.chapters.flatMap((c) => c.paras));
-  const wordsLeft = total - totalWords(parasBefore(book, position));
+  const sizes = sizesOf(book);
+  const total = sum(sizes.map(sum));
+  const wordsLeft = total - sum(sizes.slice(0, position.chapter).map(sum)) - sum((sizes[position.chapter] ?? []).slice(0, position.para));
   return {
     percent: total ? Math.floor(100 * (total - wordsLeft) / total) : 100,
     wordsLeft,
@@ -175,7 +213,11 @@ export function adaptBitWords({ bitWords, finishedStreak }, event) {
 }
 
 export function lastRead(book, position, words) {
-  const all = parasBefore(book, position).join(' ').split(' ');
+  // Only the end is needed, and splitting a whole long book for it on every turn of a call is slow.
+  const before = parasBefore(book, position);
+  let from = before.length;
+  for (let n = 0; from && n <= words;) n += countWords(before[--from]);
+  const all = before.slice(from).join(' ').split(' ');
   const cut = all.length - words;
   if (cut <= 0) return all.join(' ');
   // Start on a whole sentence when that costs less than half of what was asked for.

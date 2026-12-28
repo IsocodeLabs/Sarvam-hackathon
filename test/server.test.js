@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, beforeEach, test } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
+import { progress } from '../server/books.js';
+import { openDb } from '../server/db.js';
 import { start } from '../server/index.js';
 import { startFakeSarvam } from './fake-sarvam.js';
 
@@ -64,19 +66,22 @@ async function open(t, at = NOON) {
         db.close();
       }
     },
-    async until(when) {
+    // `page` is a reader whose app is open, so it asks for a ring as the page does. Asking every minute of five days takes minutes, so only when there is one.
+    async until(when, page) {
       while (clock.at < when) {
         clock.at = Math.min(clock.at + MINUTE, when);
         await app.tick();
+        if (page && app.sql("SELECT 1 FROM calls WHERE status = 'ringing'").length) await page.get('/api/ring');
       }
     },
-    browser() {
+    // `from` holds the headers that a proxy would add.
+    browser(from = {}) {
       let cookie = '';
       const go = async (method, path, body, headers = {}) => {
         const raw = body instanceof FormData || body instanceof Uint8Array;
         const res = await realFetch(app.server.url + path, {
           method,
-          headers: { ...(cookie && { cookie }), ...(method !== 'GET' && { 'x-adhoori': '1', ...(!raw && { 'content-type': 'application/json' }) }), ...headers },
+          headers: { ...from, ...(cookie && { cookie }), ...(method !== 'GET' && { 'x-adhoori': '1', ...(!raw && { 'content-type': 'application/json' }) }), ...headers },
           body: method === 'GET' ? undefined : raw ? body : JSON.stringify(body ?? {}),
         });
         const set = res.headers.get('set-cookie');
@@ -92,8 +97,8 @@ async function open(t, at = NOON) {
       };
       return { go, get: ok('GET'), post: ok('POST'), patch: ok('PATCH'), del: ok('DELETE'), get cookie() { return cookie; } };
     },
-    async reader({ plan = 'sure', sessionTime = '21:00', bookId = 'tiny', chapter: at = 0 } = {}) {
-      const me = app.browser();
+    async reader({ plan = 'sure', sessionTime = '21:00', bookId = 'tiny', chapter: at = 0, from } = {}) {
+      const me = app.browser(from);
       await me.get('/api/me');
       await me.patch('/api/me', { plan, sessionTime });
       const { userBook } = await me.post('/api/books/start', { bookId, chapter: at, reasonKind: 'money', reasonText: 'I want to sort out my mornings' });
@@ -104,6 +109,7 @@ async function open(t, at = NOON) {
   return app;
 }
 
+const at = (ip) => ({ from: { 'x-forwarded-for': ip } });
 const ringOf = async (me) => (await me.get('/api/ring')).call;
 async function callNow(me) {
   const { call } = await me.post('/api/calls/now', { userBookId: me.userBook.id });
@@ -128,6 +134,7 @@ test('the first call after a start rings only once Sarvam has spoken a word', as
   const app = await open(t, ist('2026-12-28T21:00'));
   const me = app.browser();
   await me.get('/api/me');
+  await me.patch('/api/me', { plan: 'sure' });
   await me.post('/api/books/start', { bookId: 'tiny', chapter: 0, reasonKind: 'other', reasonText: '' });
   assert.equal((await me.get('/api/me')).voiceOff, null, 'nothing is known to be wrong');
   const held = holdSarvam();
@@ -301,18 +308,27 @@ test('ReadSure: session call, missed after 45 s, one reminder, then quiet until 
 test('three ignored calls drop the plan one level, with a notice that can be cleared', async (t) => {
   const app = await open(t, ist('2026-12-28T08:00'));
   const me = await app.reader({ plan: 'plus', sessionTime: '09:00' });
-  await app.until(ist('2026-12-29T08:00'));
+  await app.until(ist('2026-12-29T08:00'), me);
   assert.equal((await me.get('/api/me')).dropNotice, null);
-  await app.until(ist('2026-12-29T09:02'));
+  await app.until(ist('2026-12-29T09:02'), me);
   const home = await me.get('/api/me');
   assert.equal(home.user.plan, 'sure');
   assert.match(home.dropNotice, /ReadSure\+ to ReadSure/);
   assert.equal((await me.patch('/api/me', { dropNotice: null })).dropNotice, null);
-  await app.until(ist('2027-01-02T12:00'));
+  await app.until(ist('2027-01-02T12:00'), me);
   assert.equal((await me.get('/api/me')).user.plan, 'read');
   const before = app.sql('SELECT count(*) AS n FROM calls')[0].n;
   await app.until(ist('2027-01-03T23:00'));
   assert.equal(app.sql('SELECT count(*) AS n FROM calls')[0].n, before);
+});
+
+test('a ring that nobody could hear is not held against the reader', async (t) => {
+  const app = await open(t, ist('2026-12-28T08:00'));
+  const me = await app.reader({ plan: 'plus', sessionTime: '09:00' });
+  await app.until(ist('2026-12-31T12:00'));
+  assert.ok(app.sql("SELECT count(*) AS n FROM calls WHERE status = 'missed'")[0].n >= 3);
+  const { user, books, dropNotice } = await me.get('/api/me');
+  assert.deepEqual([user.plan, user.ignoredStreak, books[0].bitWords, dropNotice], ['plus', 0, 450, null]);
 });
 
 test('no session call on a day they already read, and reading stops a ring', async (t) => {
@@ -366,10 +382,10 @@ test('a full call with typed turns, from answer to goodbye', async (t) => {
   assert.match(goodbye.headers.get('content-type'), /^audio\//);
   assert.ok(goodbye.bytes.length > 1000);
   assert.equal((await me.go('GET', `/api/calls/${id}/audio/0`)).status, 404);
-  assert.deepEqual(app.sql('SELECT status, outcome, state, turn, led FROM calls WHERE id = ?', id), [{ status: 'ended', outcome: 'read', state: null, turn: null, led: 1 }]);
+  assert.deepEqual(app.sql('SELECT status, outcome, state, led FROM calls WHERE id = ?', id), [{ status: 'ended', outcome: 'read', state: null, led: 1 }]);
   app.clock.at += 11 * MINUTE;
   await app.tick();
-  assert.equal(app.sql('SELECT says FROM calls WHERE id = ?', id)[0].says, null);
+  assert.deepEqual(app.sql('SELECT says, turn FROM calls WHERE id = ?', id), [{ says: null, turn: null }]);
 
   const { stats, notes } = await me.get('/api/memory');
   assert.deepEqual([stats.bitsRead, stats.callsAnswered, stats.callsThatLedToReading], [1, 1, 1]);
@@ -419,6 +435,19 @@ test('a promise survives a short outage, but is not kept hours late', async (t) 
     await app.tick();
     assert.equal((await ringOf(me))?.kind === 'promise', rings);
   }
+});
+
+test('a promise that is in the night of a new time zone rings the next morning there', async (t) => {
+  const app = await open(t, ist('2026-12-28T20:00'));
+  const me = await app.reader();
+  const { id } = await callNow(me);
+  await me.post(`/api/calls/${id}/turn`, { text: 'kal 9 baje call karna, bye' });
+  const { nextCallAt } = await me.patch('/api/me', { tz: 'America/New_York' });
+  assert.equal(nextCallAt, Date.parse('2026-12-29T07:00-05:00'));
+  await app.until(nextCallAt - MINUTE);
+  assert.equal(await ringOf(me), null);
+  await app.until(nextCallAt);
+  assert.equal((await ringOf(me)).kind, 'promise');
 });
 
 test('never outside 07:00-22:00: no ring and no push at 23:00', async (t) => {
@@ -655,7 +684,7 @@ test('uploads: private, readable at once, improved from the chapter they start a
   let most = 0;
   const order = [];
   globalThis.fetch = async (url, init) => {
-    const title = String(init?.body).match(/Chapter title: ([^\\]+)/)?.[1];
+    const title = String(init?.body).match(/<chapter_title>([^<]+)<\/chapter_title>/)?.[1];
     if (!title) return realFetch(url, init);
     order.push(title);
     most = Math.max(most, ++open_);
@@ -683,6 +712,58 @@ test('uploads: private, readable at once, improved from the chapter they start a
   assert.equal((await me.go('POST', '/api/books/upload', form)).status, 429);
 });
 
+test('listening reads the paragraphs the page shows, and "not done yet" goes back to them', async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  const ub = `/api/userbooks/${me.userBook.id}`;
+  const { bit } = await me.get(`${ub}/bit`);
+  const at = `${bit.from.chapter}.${bit.from.para}.${bit.from.para + bit.paras.length}`;
+  await me.post(`${ub}/finish`, { to: bit.to, seconds: 1 });
+  fake.requests.length = 0;
+  assert.equal((await me.go('GET', `${ub}/listen?at=${at}&chunk=0`)).status, 200);
+  assert.ok(JSON.stringify(fake.requests).includes(bit.paras[0]), 'the page shown, not the place saved since');
+  for (const bad of ['9.0.1', '0.4.4', '0.90.99']) assert.equal((await me.go('GET', `${ub}/listen?at=${bad}&chunk=0`)).status, 404, bad);
+  await me.patch(ub, bit.from);
+  assert.deepEqual((await me.get(`${ub}/bit`)).bit.from, bit.from);
+  for (const bad of [{ para: 1 }, { chapter: 0, para: 99 }, { chapter: 0, para: -1 }]) assert.equal((await me.go('PATCH', ub, bad)).status, 400, JSON.stringify(bad));
+});
+
+test('"not done yet" takes the bit back: it is not counted twice, and today\'s call still comes', async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  const ub = `/api/userbooks/${me.userBook.id}`;
+  const read = async () => {
+    const { bit } = await me.get(`${ub}/bit`);
+    await me.post(`${ub}/finish`, { to: bit.to, seconds: 1 });
+    return bit;
+  };
+  const one = await read();
+  const two = await read();
+  await me.patch(ub, two.from);
+  assert.deepEqual(app.sql('SELECT words FROM bits'), [{ words: one.words }]);
+  await me.patch(ub, { chapter: 2 });
+  await me.patch(ub, { chapter: 0, para: 1 });
+  assert.equal(app.sql('SELECT count(*) AS n FROM bits')[0].n, 1, 'any other move leaves what was read');
+  await me.patch(ub, one.to);
+  await me.patch(ub, one.from);
+  assert.equal((await me.get('/api/me')).nextCallAt, ist('2026-12-28T21:00'));
+});
+
+test('"not done yet" after the last bit opens that book again, not the other half-read one', async (t) => {
+  const app = await open(t);
+  const me = await app.reader({ bookId: 'tale' });
+  const { userBook: tiny } = await me.post('/api/books/start', { bookId: 'tiny', chapter: 2, reasonKind: 'other', reasonText: '' });
+  let bit;
+  do {
+    ({ bit } = await me.get(`/api/userbooks/${tiny.id}/bit`));
+    await me.post(`/api/userbooks/${tiny.id}/finish`, { to: bit.to, seconds: 1 });
+  } while (!bit.endsBook);
+  assert.equal((await me.get('/api/me')).user.activeUserBookId, me.userBook.id);
+  await me.patch(`/api/userbooks/${tiny.id}`, bit.from);
+  const { user, books } = await me.get('/api/me');
+  assert.deepEqual([user.activeUserBookId, books[0].id, books[0].status], [tiny.id, tiny.id, 'reading']);
+});
+
 test('listening to the bit', async (t) => {
   const app = await open(t);
   const me = await app.reader();
@@ -705,6 +786,48 @@ test('limits: 60 paid requests a minute, 12 calls a day', async (t) => {
   app.clock.at += 2 * MINUTE;
   for (let i = 0; i < 60; i++) await me.go('POST', `/api/calls/${call.id}/turn`, { text: 'haan' });
   assert.equal((await me.go('GET', `/api/userbooks/${me.userBook.id}/listen?chunk=0`)).status, 429);
+});
+
+test('a general limit that twenty open windows stay under stops a flood of free requests, for that reader only', async (t) => {
+  const app = await open(t);
+  const [me, other] = [app.browser(), app.browser()];
+  await Promise.all([me.get('/api/me'), other.get('/api/me')]);
+  for (let i = 0; i < 12; i++) await Promise.all(Array.from({ length: 20 }, () => me.get('/api/ring')));
+  const rest = await Promise.all(Array.from({ length: 100 }, () => me.go('GET', '/api/me')));
+  assert.equal(rest.filter((res) => res.status === 200).length, 60);
+  assert.match(rest.find((res) => res.status === 429).json.error, /a lot at once/);
+  await other.get('/api/me');
+  app.clock.at += MINUTE;
+  await me.get('/api/me');
+});
+
+test('two hundred notes a day', async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  const note = () => me.go('POST', `/api/userbooks/${me.userBook.id}/note`, { kind: 'life', text: 'x' });
+  for (let i = 0; i < 20; i++) for (const { status } of await Promise.all(Array.from({ length: 10 }, note))) assert.equal(status, 200);
+  assert.match((await note()).json.error, /a lot of notes/);
+  assert.equal(app.sql('SELECT count(*) AS n FROM notes')[0].n, 201, 'with the reason they gave');
+  app.clock.at += DAY;
+  assert.equal((await note()).status, 200);
+});
+
+test('readers without a book cost nothing on the tick, one with only a promise is still called', async (t) => {
+  const app = await open(t, ist('2026-12-28T20:00'));
+  const me = await app.reader();
+  const { id } = await callNow(me);
+  await me.post(`/api/userbooks/${me.userBook.id}/finish`, { to: { chapter: 0, para: 10 }, seconds: 1 });
+  await me.patch(`/api/userbooks/${me.userBook.id}`, { chapter: 2 });
+  await me.post(`/api/userbooks/${me.userBook.id}/finish`, { to: { chapter: 2, para: 10 }, seconds: 1 });
+  await me.post(`/api/calls/${id}/turn`, { text: 'kal 9 baje call karna, bye' });
+  assert.equal((await me.get('/api/me')).books[0].status, 'finished');
+  // Whoever is looked at with this time zone leaves an error in the log.
+  app.sql("INSERT INTO users (id, ridHash, tz, lang, plan, sessionTime) VALUES ('visitor', 'x', 'Mars/Base', 'hinglish', 'sure', '21:00')");
+  const logged = t.mock.method(console, 'error', () => {}).mock;
+  app.clock.at = ist('2026-12-29T09:00');
+  await app.tick();
+  assert.equal((await ringOf(me)).kind, 'promise');
+  assert.equal(logged.callCount(), 0);
 });
 
 test('spend cap: no new paid work today, reading goes on, voice is back tomorrow', async (t) => {
@@ -747,9 +870,8 @@ test('without a key: reading, plans and memory work, no ring starts, voice says 
     assert.deepEqual([res.status, res.json.error], [503, message], path);
   }
   assert.equal((await me.get('/api/me')).voiceOff, message);
-  const pdf = new FormData();
-  pdf.append('file', new File(['%PDF-1.4'], 'book.txt'));
-  assert.equal((await me.go('POST', '/api/books/upload', pdf)).json.error, message);
+  for (let i = 0; i < 6; i++) assert.match((await me.go('POST', '/api/books/upload', bookFile('book.txt', '%PDF-1.4'))).json.error, /Add the book as a \.txt file instead/);
+  await me.post('/api/books/upload', bookFile('good.txt', GOOD)); // and that works, because the PDFs did not count
   await app.until(ist('2026-12-28T21:59'));
   assert.equal((await me.get('/api/me')).user.ignoredStreak, 0, 'picking up without a key is not ignoring');
   await me.post(`/api/userbooks/${me.userBook.id}/finish`, { to: bit.to, seconds: 1 });
@@ -795,9 +917,10 @@ const soon = (ms = 100) => new Promise((done) => setTimeout(done, ms));
 // One piece of the test books costs just under Rs 2 to read aloud.
 test('requests sent together stay under the daily cap', async (t) => {
   process.env.DAILY_SPEND_CAP_INR = '6';
+  process.env.TRUST_PROXY = '1';
   const app = await open(t);
   const readers = [];
-  for (let i = 0; i < 9; i++) readers.push(await app.reader());
+  for (let i = 0; i < 9; i++) readers.push(await app.reader(at(`10.0.0.${i}`)));
   const held = holdSarvam();
   const all = readers.map((me) => listenTo(me));
   await held.started;
@@ -827,6 +950,53 @@ test('one reader gets a quarter of the daily cap, the others go on', async (t) =
   assert.equal((await listenTo(other)).status, 200);
   app.clock.at += DAY;
   assert.equal((await listenTo(me, 1)).status, 200);
+});
+
+test('private windows at one address get half of the daily cap together, and a call that is running can still end', async (t) => {
+  process.env.DAILY_SPEND_CAP_INR = '6'; // so one piece read aloud is a whole share
+  process.env.TRUST_PROXY = '1';
+  // The proxy adds the real address at the end. What stands before it is made up by the visitor.
+  const app = await open(t);
+  const windows = [];
+  for (let i = 0; i < 4; i++) windows.push(await app.reader(at(`6.6.6.${i}, 10.0.0.1`)));
+  const other = await app.reader(at('10.0.0.2'));
+  const { id } = await callNow(windows[2]);
+  const held = holdSarvam();
+  const both = windows.slice(0, 2).map((me) => listenTo(me));
+  await held.started;
+  await soon();
+  assert.match((await listenTo(windows[2])).json.error, /^Voice is busy/, 'what is on its way counts too');
+  held.release();
+  for (const res of await Promise.all(both)) assert.equal(res.status, 200);
+
+  const used = 'Your network has used its share of voice for today. Reading still works, and calls are back tomorrow.';
+  for (const res of [await listenTo(windows[2]), await windows[3].go('POST', '/api/calls/now', { userBookId: windows[3].userBook.id })]) {
+    assert.deepEqual([res.status, res.json.error], [503, used]);
+  }
+  assert.equal((await windows[3].get('/api/me')).voiceOff, used);
+  const goodbye = await windows[2].post(`/api/calls/${id}/turn`, { text: 'bas, phone rakho' });
+  assert.ok(goodbye.ended && goodbye.says[0].text);
+
+  assert.equal((await other.get('/api/me')).voiceOff, null);
+  assert.equal((await listenTo(other)).status, 200);
+  app.clock.at += DAY;
+  assert.equal((await windows[3].get('/api/me')).voiceOff, null);
+});
+
+test('the address comes from the header that this host writes itself, and one IPv6 home is one address', async (t) => {
+  process.env.DAILY_SPEND_CAP_INR = '6';
+  process.env.TRUST_PROXY = '1';
+  for (const [name, header] of [['FLY_APP_NAME', 'fly-client-ip'], ['RENDER', 'cf-connecting-ip'], ['RAILWAY_ENVIRONMENT_NAME', 'x-real-ip'], ['', 'x-forwarded-for']]) {
+    if (name) process.env[name] = 'x';
+    const app = await open(t);
+    delete process.env[name];
+    const statuses = [];
+    for (const end of ['aaaa::1', 'bbbb::2', 'cccc::3']) {
+      const me = await app.reader({ from: { 'x-forwarded-for': `made-up-${end}`, [header]: `2001:db8:1:2:${end}` } });
+      statuses.push((await listenTo(me)).status);
+    }
+    assert.deepEqual(statuses, [200, 200, 503], header);
+  }
 });
 
 test('a request we gave up on keeps its money held for ten minutes, not for the day', async (t) => {
@@ -861,8 +1031,9 @@ test('a request we gave up on keeps its money held for ten minutes, not for the 
 
 test('a call picked up while voice is busy rings on, and nobody is blamed when it stops', async (t) => {
   process.env.DAILY_SPEND_CAP_INR = '6'; // so one piece read aloud is a whole share
+  process.env.TRUST_PROXY = '1';
   const app = await open(t, ist('2026-12-28T20:59'));
-  const [me, late] = [await app.reader(), await app.reader()];
+  const [me, late] = [await app.reader(at('10.0.0.1')), await app.reader(at('10.0.0.2'))];
   app.clock.at += MINUTE;
   await app.tick();
   const [mine, theirs] = [await ringOf(me), await ringOf(late)];
@@ -898,6 +1069,204 @@ test('no ring starts once the cap is reached, but a missed one is still tidied a
   assert.equal((await late.get('/api/me')).user.ignoredStreak, 0);
 });
 
+test('after "stop", hanging up or "Not now", the usual call does not ring minutes later', async (t) => {
+  for (const how of ['stop', 'hangup', 'decline']) {
+    const app = await open(t, ist('2026-12-28T20:50'));
+    const me = await app.reader();
+    if (how === 'decline') {
+      app.sql("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt) VALUES ('p', ?, ?, 'promise', 'scheduled', ?)", (await me.get('/api/me')).user.id, me.userBook.id, app.clock.at);
+      await app.tick();
+      await me.post(`/api/calls/${(await ringOf(me)).id}/decline`);
+    } else {
+      const { id } = await callNow(me);
+      if (how === 'stop') await me.post(`/api/calls/${id}/turn`, { text: 'stop' });
+      else await me.post(`/api/calls/${id}/hangup`);
+    }
+    assert.equal((await me.get('/api/me')).nextCallAt, ist('2026-12-29T21:00'), how);
+    await app.until(ist('2026-12-28T21:59'), me);
+    assert.equal(await ringOf(me), null, how);
+  }
+  const app = await open(t, ist('2026-12-28T12:00'));
+  const me = await app.reader();
+  await me.post(`/api/calls/${(await callNow(me)).id}/hangup`);
+  assert.equal((await me.get('/api/me')).nextCallAt, ist('2026-12-28T21:00'), 'a call at noon changes nothing');
+});
+
+test('someone in danger who hangs up before the answer still gets the helpline', async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  const { id } = await callNow(me);
+  fake.nextTranscripts.push('main marna chahta hoon');
+  const held = holdSarvam();
+  const turn = me.post(`/api/calls/${id}/turn`, Buffer.alloc(3244), { 'content-type': 'audio/wav' });
+  await held.started;
+  await me.post(`/api/calls/${id}/hangup`);
+  held.release();
+  const { ended, helpline, says } = await turn;
+  assert.deepEqual([ended, helpline, says], [true, true, []]);
+});
+
+test('nobody is rung before they chose a plan', async (t) => {
+  const app = await open(t, ist('2026-12-28T20:59'));
+  const me = app.browser();
+  await me.get('/api/me');
+  await me.post('/api/books/start', { bookId: 'tiny', chapter: 0, reasonKind: 'money' });
+  await app.until(ist('2026-12-28T21:10'), me);
+  assert.deepEqual(app.sql('SELECT status FROM calls'), []);
+});
+
+test('a promise is kept after a change of time zone, and a new call time replaces it', async (t) => {
+  const app = await open(t, ist('2026-12-28T21:00'));
+  const me = await app.reader();
+  await app.tick();
+  const { id } = await ringOf(me);
+  await me.post(`/api/calls/${id}/decline`, { again: 12 * 60 });
+  const seven = Date.parse('2026-12-29T07:00:00-05:00');
+  assert.equal((await me.patch('/api/me', { tz: 'America/New_York' })).nextCallAt, seven);
+  await app.until(seven);
+  assert.equal((await ringOf(me))?.kind, 'promise');
+
+  const other = await app.reader();
+  app.sql("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt) VALUES ('p', ?, ?, 'promise', 'scheduled', ?)", (await other.get('/api/me')).user.id, other.userBook.id, app.clock.at + 5 * DAY);
+  assert.equal((await other.patch('/api/me', { sessionTime: '21:00' })).nextCallAt, app.clock.at + 5 * DAY, 'the same time again is no new wish');
+  assert.equal((await other.patch('/api/me', { sessionTime: '20:00' })).nextCallAt, ist('2026-12-29T20:00'));
+});
+
+test('"Call me in 30 minutes" tapped just after the ring ran out still counts', async (t) => {
+  const app = await open(t, ist('2026-12-28T12:00'));
+  const me = await app.reader({ sessionTime: '12:00' });
+  await app.tick();
+  const { id } = await ringOf(me);
+  app.clock.at += 47_000;
+  await app.tick();
+  assert.equal((await me.get('/api/me')).user.ignoredStreak, 1);
+  const { nextCallAt } = await me.post(`/api/calls/${id}/decline`, { again: 30 });
+  assert.equal(nextCallAt, app.clock.at + 30 * MINUTE);
+  assert.equal((await me.get('/api/me')).user.ignoredStreak, 0);
+});
+
+test('a missed ring at ten at night is tidied away on the phone too', async (t) => {
+  const app = await open(t, ist('2026-12-28T22:00'));
+  const me = await app.reader({ sessionTime: '22:00' });
+  let pushes = 0;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).startsWith('https://fcm.googleapis.com/')) return realFetch(url, init);
+    pushes++;
+    return new Response(null, { status: 201 });
+  };
+  await me.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+  await app.tick();
+  app.clock.at += 60_000;
+  await app.tick();
+  assert.equal(pushes, 2);
+  app.clock.at = ist('2026-12-29T22:00');
+  await app.tick();
+  assert.equal(pushes, 3);
+  app.clock.at += 4 * 60 * MINUTE; // the server slept through it
+  await app.tick();
+  assert.equal(pushes, 3, 'nothing at two in the morning');
+});
+
+test('an answer that got lost is sent again, and her own voice is not taken for the reader', async (t) => {
+  const app = await open(t);
+  const me = await app.reader({ chapter: 1 });
+  const { id, says } = await callNow(me);
+  const first = await me.post(`/api/calls/${id}/turn?n=1`, { text: 'haan' });
+  assert.deepEqual(await me.post(`/api/calls/${id}/turn?n=1`, { text: 'haan' }), first);
+  assert.notDeepEqual(await me.post(`/api/calls/${id}/turn?n=2`, { text: 'I liked the part about waking early' }), first);
+  const last = JSON.parse(app.sql('SELECT says FROM calls WHERE id = ?', id)[0].says).at(-1).text;
+  fake.nextTranscripts.push(last, `${last} stop`, 'haan padho');
+  const wav = Buffer.alloc(3244);
+  const echo = await me.post(`/api/calls/${id}/turn?n=3`, wav, { 'content-type': 'audio/wav' });
+  assert.deepEqual([echo.resume, echo.says, echo.heard], [true, [], ''], last);
+  assert.equal((await me.post(`/api/calls/${id}/turn?n=4`, wav, { 'content-type': 'audio/wav' })).resume, false, 'their "stop" over her voice still counts');
+  const sent = fake.requests.filter((r) => r.path === '/speech-to-text').at(-1).body;
+  assert.equal(sent.language_code, 'hi-IN');
+  assert.ok(JSON.parse(sent.keyterms).includes('stop'));
+});
+
+test('what they say on top of her voice is heard, and a yes that repeats her question counts', async (t) => {
+  const app = await open(t);
+  const wav = Buffer.alloc(3244);
+  const HER = 'He did not want to go to the end of the road that night, but the light in the window made him think of home and he walked on.';
+  const over = async (her, heard) => {
+    const me = await app.reader({ chapter: 1 });
+    const { id } = await callNow(me);
+    app.sql('UPDATE calls SET says = ? WHERE id = ?', JSON.stringify([{ n: 0, text: her, voice: 'book', chunk: null }]), id);
+    fake.nextTranscripts.push(heard);
+    return me.post(`/api/calls/${id}/turn?n=1`, wav, { 'content-type': 'audio/wav' });
+  };
+  assert.equal((await over(HER, HER)).resume, true, 'only her own voice');
+  for (const cry of ['I do not want to live', 'I want to die']) {
+    const turn = await over(HER, HER.replace('but the light', `${cry} but the light`));
+    assert.deepEqual([turn.helpline, turn.ended], [true, true], cry);
+  }
+  assert.equal((await over(HER, HER.replace('but the light', 'do not call me again but the light'))).ended, true);
+  assert.equal((await over('तो कल सुबह नौ बजे call करूँ? हाँ या ना।', 'हाँ कल सुबह नौ बजे call करो')).heard.includes('हाँ'), true);
+});
+
+test('a goodbye with the helpline that got lost is sent again', async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  const { id } = await callNow(me);
+  const first = await me.post(`/api/calls/${id}/turn?n=7`, { text: 'main marna chahta hoon' });
+  assert.deepEqual([first.ended, first.helpline], [true, true]);
+  assert.deepEqual(await me.post(`/api/calls/${id}/turn?n=7`, { text: 'main marna chahta hoon' }), { ...first, heard: null });
+  assert.ok(!app.sql('SELECT turn FROM calls WHERE id = ?', id)[0].turn.includes('marna'), 'their words are not kept');
+});
+
+test('hanging up while the last words are still on their way does not lose a cry for help', async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  const send = async (said) => {
+    const { id } = await callNow(me);
+    fake.nextTranscripts.push(said);
+    const { hostname, port } = new URL(app.server.url);
+    const answer = new Promise((done, fail) => {
+      const req = request({ hostname, port, method: 'POST', path: `/api/calls/${id}/turn?n=1`, headers: { cookie: me.cookie, 'x-adhoori': '1', 'content-type': 'audio/wav', 'content-length': 3244 } }, async (res) => done(JSON.parse(Buffer.concat(await res.toArray()))));
+      req.on('error', fail);
+      req.write(Buffer.alloc(1000));
+      setTimeout(async () => {
+        await me.post(`/api/calls/${id}/hangup`);
+        req.end(Buffer.alloc(2244));
+      }, 100);
+    });
+    return answer;
+  };
+  assert.equal((await send('main marna chahta hoon')).helpline, true);
+  assert.equal((await send('theek hai')).helpline, false);
+});
+
+test('"Call me in 30 minutes" after the third missed ring brings the plan back', async (t) => {
+  for (const plan of ['sure', 'plus']) {
+    const app = await open(t, ist('2026-12-28T12:00'));
+    const me = await app.reader({ plan, sessionTime: '12:00' });
+    app.sql('UPDATE users SET ignoredStreak = 2');
+    await app.tick();
+    const { id } = await ringOf(me);
+    app.clock.at += 47_000;
+    await app.tick();
+    assert.notEqual((await me.get('/api/me')).user.plan, plan);
+    assert.equal((await me.post(`/api/calls/${id}/decline`, { again: 30 })).nextCallAt, app.clock.at + 30 * MINUTE);
+    const now = await me.get('/api/me');
+    assert.deepEqual([now.user.plan, now.dropNotice], [plan, null]);
+  }
+});
+
+test('a promise moves one night, not two, for a reader who flew west after the last call of the day', async (t) => {
+  const app = await open(t, ist('2026-12-28T21:46'));
+  const me = await app.reader({ sessionTime: '21:00' });
+  const { id } = await callNow(me);
+  await me.post(`/api/calls/${id}/hangup`);
+  const book = me.userBook.id;
+  const [user] = app.sql('SELECT id FROM users');
+  app.sql("UPDATE calls SET kind = 'session'");
+  app.sql("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, rungAt, endedAt) VALUES ('b', ?, ?, 'reminder', 'missed', ?, ?, ?)", user.id, book, app.clock.at, app.clock.at, app.clock.at);
+  app.sql("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt) VALUES ('c', ?, ?, 'promised', 'scheduled', ?)", user.id, book, ist('2026-12-29T09:46'));
+  await me.patch('/api/me', { tz: 'America/New_York' });
+  assert.equal((await me.get('/api/me')).nextCallAt, Date.parse('2026-12-29T07:00-05:00'));
+});
+
 test('a missed ring is pushed once more, so that the old notification goes', async (t) => {
   const app = await open(t, ist('2026-12-28T21:00'));
   const me = await app.reader();
@@ -914,6 +1283,7 @@ test('a missed ring is pushed once more, so that the old notification goes', asy
   await app.tick();
   assert.equal(await ringOf(me), null);
   assert.equal(pushes, 2);
+  assert.equal((await me.get('/api/me')).user.ignoredStreak, 1, 'no page was open, but the notification rang');
   await app.until(ist('2026-12-28T21:30'));
   assert.equal(pushes, 2);
 });
@@ -1078,6 +1448,24 @@ test('uploads: one at a time for a reader, five for the server', async (t) => {
   for (const me of [readers[0], readers[5]]) await me.post('/api/books/upload', bookFile('good.txt', GOOD));
 });
 
+test('uploads: thirty books a day from one address', async (t) => {
+  process.env.TRUST_PROXY = '1';
+  const app = await open(t);
+  const upload = (me, name = 'good.txt', body = GOOD) => me.go('POST', '/api/books/upload', bookFile(name, body));
+  const first = await app.reader(at('10.0.0.1'));
+  assert.equal((await upload(first, 'book.epub', 'PK\x03\x04mimetypeapplication/epub+zip')).status, 400, 'this one does not count');
+  for (let i = 0; i < 6; i++) {
+    const me = i ? await app.reader(at('10.0.0.1')) : first;
+    for (let k = 0; k < 5; k++) assert.equal((await upload(me)).status, 200);
+  }
+  const late = await app.reader(at('10.0.0.1'));
+  for (let i = 0; i < 6; i++) {
+    const { status, json } = await upload(late);
+    assert.deepEqual([status, json.error], [429, 'Your network has added a lot of books today. Try again tomorrow.'], 'and it uses up none of their own five');
+  }
+  assert.equal((await upload(await app.reader(at('10.0.0.2')))).status, 200);
+});
+
 test('uploads: a file we cannot read does not use up a book, a paid one does, and the size message helps', async (t) => {
   const app = await open(t);
   const me = await app.reader();
@@ -1097,6 +1485,15 @@ test('uploads: a file we cannot read does not use up a book, a paid one does, an
   assert.match((await upload('good.txt', GOOD)).json.error, /5 books a day/);
   for (let i = 0; i < 2; i++) await upload('good.txt', GOOD);
   assert.match((await upload('good.txt', GOOD)).json.error, /a lot of tries/);
+});
+
+test('a file of endless tiny pieces is refused, and counts as a book because it was slow to read', async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  const upload = (text) => me.go('POST', '/api/books/upload', bookFile('book.txt', text));
+  for (const text of ['a.\n\n'.repeat(100_001), 'Chapter 1\n\na.\n\n'.repeat(3001)]) assert.match((await upload(text)).json.error, /too many tiny pieces/);
+  for (const text of ['Chapter 1\n\na.\n\n'.repeat(3000), GOOD, GOOD]) assert.equal((await upload(text)).status, 200);
+  assert.match((await upload(GOOD)).json.error, /5 books a day/);
 });
 
 test('a big photo from an iPhone gets the sentence that helps, not the one about text files', async (t) => {
@@ -1217,6 +1614,46 @@ test('audio is sent on while it arrives, and a piece asked for after hanging up 
   finish();
   assert.equal((await piece).bytes.toString(), 'second');
   assert.equal(asked, 1);
+});
+
+test('a clip that stops halfway is dropped after ten seconds, and the next try gets a new one', { timeout: 20_000 }, async (t) => {
+  const app = await open(t);
+  const me = await app.reader();
+  let asked = 0;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/text-to-speech/stream') || ++asked > 1) return realFetch(url, init);
+    return new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(Buffer.from('first half'));
+        init.signal.addEventListener('abort', () => stream.error(init.signal.reason));
+      },
+    }));
+  };
+  const realTimeout = setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (work, ms) => realTimeout(work, ms === 10_000 ? 500 : ms)); // ten seconds pass in a moment
+  const first = listenTo(me).catch((err) => err);
+  await soon();
+  const [whole, piece] = await Promise.all([first, listenTo(me, 0, { range: 'bytes=0-1' })]);
+  assert.ok(whole instanceof Error, 'the connection is closed, so the player knows that the clip is broken');
+  assert.deepEqual([piece.status, asked], [502, 1]);
+  assert.equal((await listenTo(me)).status, 200);
+  assert.equal(asked, 2);
+});
+
+test('the list of many long books does not read their text again each time', async (t) => {
+  const db = openDb(mkdtempSync(join(root, 'db-')));
+  t.after(() => db.close());
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f']; // as many pieces as a book may have, and more text than stays in memory
+  for (const id of ids) db.saveBook({ id, title: id, chapters: [{ title: 'One', image: null, hook: 'h', paras: Array(100_000).fill('word '.repeat(10)) }] }, { at: 1 });
+  const list = () => ids.map((id) => [db.cover(id).title, progress(db.cover(id), { chapter: 0, para: 99_999 }).wordsLeft]);
+  const first = list();
+  assert.deepEqual(first, ids.map((id) => [id, 10]));
+  assert.deepEqual(db.cover('a').chapters, [{ title: 'One', image: null }]);
+  const parsed = t.mock.method(JSON, 'parse').mock;
+  assert.deepEqual(list(), first);
+  assert.equal(parsed.callCount(), 0);
+  db.saveBook({ ...db.book('a'), title: 'new' }, { at: 1 });
+  assert.equal(db.cover('a').title, 'new');
 });
 
 test('a reason typed in English letters is made ready for the voice, in the background', async (t) => {

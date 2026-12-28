@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, lastRead, nextBit, progress, textToChapters, toParas } from '../server/books.js';
+import { BIT_WORDS, adaptBitWords, chunkForSpeech, countWords, coverOf, lastRead, nextBit, progress, textToChapters, toParas } from '../server/books.js';
 
 const run = (n, word = 'word') => Array(n).fill(word).join(' ');
 const sentence = (n, word) => `${run(n, word)}.`;
@@ -91,7 +91,35 @@ test('textToChapters skips the contents page and a short title page', () => {
 
 test('textToChapters keeps real text that comes before the first heading', () => {
   const chapters = textToChapters(`${sentence(80)}\n\nChapter 5\n\n${body('Fifth')}`, 'My book');
-  assert.deepEqual(chapters.map((c) => c.title), ['My book', 'Chapter 5']);
+  assert.deepEqual(chapters.map((c) => c.title), ['Before the first chapter', 'Chapter 5']);
+});
+
+test('textToChapters finds headings with a dash, Hindi parts and big numbers in words', () => {
+  for (const heads of [['अध्याय - 1', 'अध्याय - 2'], ['अध्याय-1', 'अध्याय-2'], ['अध्याय — 1', 'अध्याय — 2'], ['भाग 1', 'भाग 2'], ['CHAPTER - 1', 'CHAPTER - 2'], ['Chapter-1', 'Chapter-2'], ['Chapter Fifty-Nine', 'Chapter Sixty', 'Chapter Sixty-One', 'Chapter Ninety-Nine']]) {
+    const text = heads.map((head, i) => `${head}\n\n${body(`H${i}`)}`).join('\n\n');
+    assert.deepEqual(textToChapters(text, 'x').map((c) => c.title), heads);
+  }
+  assert.equal(textToChapters('भाग लेना ज़रूरी है।\n\nसब ने कहा।', 'x').length, 1, 'the word for "take part" is not a heading');
+});
+
+test('a long text without chapters is cut into parts, and loses no paragraph', () => {
+  const text = Array.from({ length: 400 }, (_, i) => `Number ${i}. ${sentence(60)}`);
+  const parts = textToChapters(text.join('\n\n'), 'My book');
+  assert.equal(parts.length, 8, '24,800 words');
+  for (const { paras } of parts) assert.ok(countWords(paras.join(' ')) > 2900, 'no scrap at the end');
+  assert.deepEqual([parts[0].title, parts.at(-1).title], [`Part 1 of ${parts.length}`, `Part ${parts.length} of ${parts.length}`]);
+  assert.deepEqual(parts.flatMap((p) => p.paras), textToChapters(text.slice(0, 100).join('\n\n'), 'x')[0].paras.concat(parts.flatMap((p) => p.paras).slice(100)));
+  assert.equal(parts.flatMap((p) => p.paras).length, 400);
+});
+
+test('a text with one line for each paragraph keeps its paragraphs', () => {
+  const lines = Array.from({ length: 12 }, (_, i) => `Line ${i} ${sentence(30)}`);
+  assert.deepEqual(textToChapters(['Chapter 1', ...lines].join('\r\n'), 'x')[0].paras.length, 12);
+  assert.equal(textToChapters(['Chapter 1', '', ...lines, '', ''].join('\n'), 'x')[0].paras.length, 12, 'an empty line around the heading changes nothing');
+  const talk = Array.from({ length: 12 }, (_, i) => `“Is it ${i}?” he said.`);
+  assert.deepEqual(textToChapters(talk.join('\n'), 'x')[0].paras, talk, 'short lines of talk');
+  const wrapped = Array.from({ length: 12 }, (_, i) => `${run(25)}${i % 4 ? '' : '.'}`);
+  assert.equal(textToChapters(wrapped.join('\n'), 'x')[0].paras.length, 2, 'long wrapped lines are not paragraphs');
 });
 
 test('textToChapters does not take the word "I" or prose for a heading', () => {
@@ -171,6 +199,21 @@ test('progress', () => {
   assert.deepEqual(progress(book, { chapter: 0, para: 1 }), { percent: 25, wordsLeft: 450, minutesLeft: 3 });
   assert.deepEqual(progress(book, { chapter: 1, para: 1 }), { percent: 100, wordsLeft: 0, minutesLeft: 0 });
   assert.equal(progress(bookOf([999], [1]), { chapter: 1, para: 0 }).percent, 99, '100 only when it is really finished');
+});
+
+test('the words of a book are counted once, and only its end is looked at for the last pages', () => {
+  let looked = 0;
+  const para = { match: () => { looked++; return Array(10); }, toString: () => run(10) };
+  const book = { title: 'B', chapters: Array.from({ length: 100 }, () => ({ title: 'C', image: null, paras: Array(10).fill(para) })) };
+  const place = { chapter: 50, para: 5 };
+  const first = progress(book, place);
+  assert.deepEqual([first.wordsLeft, looked], [4950, 1000]);
+  nextBit(book, place, 450);
+  assert.deepEqual(progress(coverOf(book), place), first);
+  assert.deepEqual(coverOf(book), { title: 'B', chapters: Array(100).fill({ title: 'C', image: null }) });
+  assert.equal(looked, 1000);
+  assert.equal(countWords(lastRead(book, place, 50)), 50);
+  assert.ok(looked < 1010, String(looked));
 });
 
 test('adaptBitWords grows after 3 in a row, shrinks on a miss, stays in range', () => {

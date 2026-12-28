@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { coverOf } from './books.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -31,10 +32,35 @@ CREATE INDEX IF NOT EXISTS callsByUser ON calls (userId, status);
 CREATE INDEX IF NOT EXISTS callsByStatus ON calls (status);
 CREATE INDEX IF NOT EXISTS notesByUser ON notes (userId, at);
 CREATE INDEX IF NOT EXISTS bitsByUser ON bits (userId, at);
-CREATE INDEX IF NOT EXISTS booksByOwner ON books (ownerId);
+CREATE INDEX IF NOT EXISTS booksList ON books (ownerId, createdAt, id, todo);
 `;
 // Newer columns, added one by one so that a database made before them keeps working. users.spent is in rupees, for the day spentOn.
-const ADDED = [['userBooks', 'reasonSpoken', 'TEXT'], ['users', 'spentOn', 'TEXT'], ['users', 'spent', 'REAL NOT NULL DEFAULT 0']];
+const ADDED = [['userBooks', 'reasonSpoken', 'TEXT'], ['users', 'spentOn', 'TEXT'], ['users', 'spent', 'REAL NOT NULL DEFAULT 0'],
+  ['calls', 'shown', 'INTEGER NOT NULL DEFAULT 0'], ['calls', 'turnNo', 'INTEGER']];
+
+// Keeps the last things put in, up to `limit` in size together.
+function shelf(limit) {
+  const things = new Map(); // id -> { thing, size }
+  let held = 0;
+  const drop = (id) => {
+    held -= things.get(id)?.size ?? 0;
+    things.delete(id);
+  };
+  return {
+    drop,
+    get: (id) => things.get(id)?.thing,
+    put(id, thing, size) {
+      drop(id);
+      for (const old of things.keys()) {
+        if (held + size <= limit) break;
+        drop(old);
+      }
+      things.set(id, { thing, size });
+      held += size;
+      return thing;
+    },
+  };
+}
 
 export function openDb(dataDir) {
   mkdirSync(dataDir, { recursive: true });
@@ -47,8 +73,10 @@ export function openDb(dataDir) {
     if (!there) sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 
-  const books = new Map();
-  let held = 0; // how many letters of JSON they are
+  // Parsing a whole novel on every request is slow, so the last books stay in memory: 30 million letters of JSON.
+  const books = shelf(30e6);
+  // A list of many long books would still parse them all each time. Covers are small, so hundreds fit in 50 MB.
+  const covers = shelf(50e6);
   const db = {
     get: (sql, ...args) => sqlite.prepare(sql).get(...args),
     all: (sql, ...args) => sqlite.prepare(sql).all(...args),
@@ -64,31 +92,32 @@ export function openDb(dataDir) {
         throw err;
       }
     },
-    // Parsing a whole novel on every request is slow, so the last books stay in memory, up to 30 million letters of them.
     book(id) {
-      if (!books.has(id)) {
-        const row = db.get('SELECT data FROM books WHERE id = ?', id);
-        if (!row) return null;
-        for (const [old, { size }] of books) {
-          if (held + row.data.length <= 30e6) break;
-          books.delete(old);
-          held -= size;
-        }
-        books.set(id, { book: JSON.parse(row.data), size: row.data.length });
-        held += row.data.length;
-      }
-      return books.get(id).book;
+      const kept = books.get(id);
+      if (kept) return kept;
+      const row = db.get('SELECT data FROM books WHERE id = ?', id);
+      return row ? books.put(id, JSON.parse(row.data), row.data.length) : null;
+    },
+    // The book without its text, for lists.
+    cover(id) {
+      const kept = covers.get(id);
+      if (kept) return kept;
+      const book = db.book(id);
+      // About how many bytes it takes: a title for each chapter, a number for each paragraph.
+      return covers.put(id, coverOf(book), book.chapters.reduce((sum, c) => sum + 300 + 8 * c.paras.length, 0));
     },
     saveBook(book, { ownerId = null, todo = [], at }) {
       db.forgetBook(book.id);
+      const data = JSON.stringify(book);
       db.run(
         `INSERT INTO books (id, ownerId, data, todo, createdAt) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET data = excluded.data, todo = excluded.todo`,
-        book.id, ownerId, JSON.stringify(book), JSON.stringify(todo), at);
+        book.id, ownerId, data, JSON.stringify(todo), at);
+      books.put(book.id, book, data.length);
     },
     forgetBook(id) {
-      held -= books.get(id)?.size ?? 0;
-      books.delete(id);
+      books.drop(id);
+      covers.drop(id);
     },
     // Deleted text and the words of ended calls stay readable in the log file until it is emptied. That cannot be done while
     // another program reads the database, and waiting would stop the whole server, so it gives up at once: every tick tries again.

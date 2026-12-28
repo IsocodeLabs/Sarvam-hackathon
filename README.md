@@ -8,6 +8,8 @@ asks one question, and reads the next 3 minutes to you on the call.
 
 Built for the Sarvam Year-End Hackathon, track: Read More Books.
 
+![Four screens: pick a book, read the next bit, choose when it may call, and the call itself at night](docs/screens.png)
+
 ## Why
 
 Most people do not need another book. They need to get back to the one they left. Notifications are easy to ignore.
@@ -33,10 +35,11 @@ this shows the idea is worth trying, not that this app works as well.
 
 - **Your own book.** Upload a PDF or text file, or photograph the pages.
 - **12 ways to talk.** Hinglish, Hindi, English and 9 more Indian languages. The book stays in its own language.
-- **"What I remember about you."** Every note it keeps, with a delete button on each.
+- **"What I remember about you."** The next call opens with your own words from last time. Books lists every note it keeps, with a delete button on each.
+- **Three places, one next tap.** Read, Calls and Books. Starting takes a few taps, and each screen has one coloured button: the next thing to do.
 
 Limits built into code, not left to a model: no calls before 7 am or after 10 pm, clear words for "stop" end the call,
-three ignored calls drop your plan by one level, and the caller is only given the pages before your place in the book, the bit it
+three ignored calls drop your plan by one level (a ring you had no way to hear does not count), and the caller is only given the pages before your place in the book, the bit it
 is reading, and a one-line teaser of the chapter you are on.
 If someone sounds in danger, it drops the book, gives the Tele-MANAS helpline (14416) with a button to call it, and stops calling.
 Words that may only be an accident, a medicine or a joke are judged by Sarvam Prism, and count as danger if it does not answer.
@@ -53,6 +56,25 @@ Words that may only be an accident, a medicine or a joke are judged by Sarvam Pr
 | Document AI | Reads uploaded pages and scans |
 | Translate | Carries the caller's own lines into other languages |
 | Transliterate | Turns a reason typed as "subah jaldi uthna hai" into Hindi letters, so the Hindi voice can read it |
+
+## How it looks, and why
+
+One painted world, from [isocodelabs.com](https://isocodelabs.com), sits behind every screen: a sky, a strip of flowers and an open book.
+Words sit on quiet glass panels, and the book's text on a plain sheet.
+
+Only the next tap has colour. It is marigold: a deep one by day, a bright one at night.
+
+| Choice | Reason | Evidence |
+|---|---|---|
+| One coloured thing per screen | The one thing that differs gets noticed and remembered | The von Restorff effect, a long-known memory finding |
+| Yellow to orange for that thing | Across 64 countries people link yellow and orange with lively, good feelings | [132 studies, 42,266 people](https://pmc.ncbi.nlm.nih.gov/articles/PMC12325498/) |
+| Blue and green around it | The same review links them with calm | As above |
+| Dark ink on warm paper for the book | Dark text on light is read more accurately | [Piepenbrock 2013](https://pubmed.ncbi.nlm.nih.gov/23654206/) |
+
+We found no study that shows a colour makes people read more, so we do not claim it, and a
+[2015 review](https://pmc.ncbi.nlm.nih.gov/articles/PMC4383146/) warns that firm rules from colour psychology are premature.
+Every text and button colour was checked for contrast (4.5 to 1 or better), and the marigold stays apart from the error colour in
+simulations of colour blindness. Motion stops when the device asks for less of it.
 
 ## Run it
 
@@ -79,10 +101,11 @@ Open http://localhost:3000. If another program uses that port, set `PORT` in `.e
 makes tiny real calls to each Sarvam product, about ₹1 in all.
 
 A call with one 3-minute reading costs about ₹6 to ₹9 before GST by Sarvam's price list, almost all of it speech. `DAILY_SPEND_CAP_INR`
-in `.env` stops new voice work once the day's estimate reaches it, and one reader can use at most a quarter of it.
+in `.env` stops new voice work once the day's estimate reaches it, one reader can use at most a quarter of it, and one
+network address at most half. Raise it before several people on one Wi-Fi try the app.
 
 To host it: one always-on Node 24 process with 1 GB of memory and a disk that survives restarts (set `DATA_DIR` to it), `TRUST_PROXY=1` behind the host's
-proxy, and HTTPS, because browsers only allow the microphone on secure pages.
+proxy (without it all visitors count as one address and share its limits), and HTTPS, because browsers only allow the microphone on secure pages.
 
 Calls ring while the app is open. With notifications allowed, a notification tells you when it is closed (on an iPhone, add the app to
 your Home Screen first). It does not call a phone number.
@@ -99,3 +122,6 @@ words are erased when it ends, the last goodbye about 10 minutes later.
 *How to Live on 24 Hours a Day* by Arnold Bennett and *The Hound of the Baskervilles* by Arthur Conan Doyle, from texts prepared by
 Project Gutenberg volunteers. Both are out of copyright in India. A short exchange with racist wording in chapter 4 of the
 *Hound* is left out, because the app reads aloud. The preface of *How to Live* and the dedication of the *Hound* are left out too. The chapter pictures were drawn for this project.
+The sky, flowers and open book come from isocodelabs.com, our own site.
+
+Fonts: Anton, Khand, Literata, Noto Sans and Serif Devanagari and Space Mono from Google Fonts, and General Sans from Fontshare.

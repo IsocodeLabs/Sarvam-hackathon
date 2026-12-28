@@ -1,6 +1,20 @@
 import { openMic, toWav } from './recorder.js';
 
-const QUICK_REPLIES = ['Haan, padho', 'Abhi busy hoon', 'Kal 9 baje', 'Stop'];
+// Yes, busy, tomorrow at 9 and stop, in the language of the call.
+const QUICK_REPLIES = {
+  hinglish: ['Haan, padho', 'Abhi busy hoon', 'Kal 9 baje', 'Stop'],
+  'hi-IN': ['हाँ, पढ़ो', 'अभी व्यस्त हूँ', 'कल 9 बजे', 'बंद करो'],
+  'en-IN': ['Yes, read', 'I am busy now', 'Tomorrow at 9 am', 'Stop'],
+  'bn-IN': ['হ্যাঁ, পড়ো', 'এখন ব্যস্ত আছি', 'কাল 9টায়', 'বন্ধ করো'],
+  'gu-IN': ['હા, વાંચો', 'અત્યારે વ્યસ્ત છું', 'કાલે 9 વાગ્યે', 'બંધ કરો'],
+  'kn-IN': ['ಹೌದು, ಓದಿ', 'ಈಗ ಬ್ಯುಸಿ ಇದ್ದೇನೆ', 'ನಾಳೆ 9 ಗಂಟೆಗೆ', 'ನಿಲ್ಲಿಸಿ'],
+  'ml-IN': ['ശരി, വായിക്കൂ', 'ഇപ്പോൾ തിരക്കിലാണ്', 'നാളെ 9 മണിക്ക്', 'നിർത്തൂ'],
+  'mr-IN': ['हो, वाचा', 'आत्ता व्यस्त आहे', 'उद्या 9 वाजता', 'बंद करा'],
+  'od-IN': ['ହଁ, ପଢ଼ନ୍ତୁ', 'ଏବେ ବ୍ୟସ୍ତ ଅଛି', 'କାଲି 9ଟାରେ', 'ବନ୍ଦ କରନ୍ତୁ'],
+  'pa-IN': ['ਹਾਂ, ਪੜ੍ਹੋ', 'ਹੁਣ ਬਿਜ਼ੀ ਹਾਂ', 'ਕੱਲ੍ਹ 9 ਵਜੇ', 'ਬੰਦ ਕਰੋ'],
+  'ta-IN': ['சரி, படிங்க', 'இப்போ பிஸி', 'நாளைக்கு 9 மணிக்கு', 'நிறுத்துங்க'],
+  'te-IN': ['అవును, చదవండి', 'ఇప్పుడు బిజీగా ఉన్నాను', 'రేపు 9 గంటలకు', 'ఆపండి'],
+};
 const TURN_MS = 30000;
 const ICONS = {
   phone: 'M6.5 3.5h3L11 8 8.8 9.6a12 12 0 0 0 5.6 5.6L16 13l4.5 1.5v3a2.5 2.5 0 0 1-2.7 2.5A16.5 16.5 0 0 1 4 6.2a2.5 2.5 0 0 1 2.5-2.7z',
@@ -171,7 +185,7 @@ function ring(call) {
     el('div', { className: 'call-side' },
       el('div', { className: 'call-who' },
         el('p', { className: 'call-eyebrow' }, icon('phone'), 'Your book is calling'),
-        heading(call.title),
+        Object.assign(heading(call.title), { lang: call.bookLang }),
         el('p', { className: 'call-author', textContent: call.author ?? '' }),
         el('p', { className: 'call-invite', textContent: call.line ?? '' })),
       el('div', { className: 'call-actions' },
@@ -236,6 +250,8 @@ async function decline(again) {
 function talk(call, userBookId) {
   mode = 'call';
   pollNo++; // a ring check still on its way is about this call
+  let turnNo = Math.floor(Math.random() * 9000); // two pages in one call must not count alike
+  let heardAt = 0; // when her last answer began to sound
   let over = false; // hung up: every late answer is ignored
   let ended = false; // the server said goodbye, only its last lines are left to play
   let helpline = false; // they sounded in danger, so the number has to stay on the screen
@@ -249,8 +265,10 @@ function talk(call, userBookId) {
   let muted = false;
   let refused = false;
   let connectedAt = 0;
+  let stopAsking; // ends the wait for the microphone question
   let nextCallAt = null;
   let wordsRead = 0;
+  let heardSome = false;
   let noises = 0; // clips in a row with no words in them
   let silenceTimer;
   let duckTimer;
@@ -261,6 +279,7 @@ function talk(call, userBookId) {
   for (const deck of decks) {
     deck.preload = 'auto';
     deck.load(); // inside the tap: lets iPhones play it later
+    deck.onplaying = () => { if (deck === current?.deck) heardAt ||= performance.now(); };
     deck.onended = () => { if (deck === current?.deck) finished(); };
     deck.onerror = () => { if (deck === current?.deck) showInstead(); };
   }
@@ -279,8 +298,9 @@ function talk(call, userBookId) {
   const announce = el('p', { className: 'sr', role: 'status' }); // only for what is not heard
   const scroller = el('div', { className: 'call-main', tabIndex: 0, role: 'region', 'aria-label': 'Captions and book text' }, captions, page);
   const field = el('input', { className: 'call-field', type: 'text', maxLength: 500, autocomplete: 'off', enterKeyHint: 'send', placeholder: 'Type in any language', 'aria-label': 'Your reply', oninput: waitForThem });
+  const quick = el('div', { className: 'call-quick' });
   const form = el('form', { className: 'call-type', hidden: true },
-    el('div', { className: 'call-quick' }, ...QUICK_REPLIES.map((text) => button('chip', () => reply(text), text))),
+    quick,
     el('div', { className: 'call-row' }, field, el('button', { type: 'submit', className: 'call-btn call-btn-primary', textContent: 'Send' })));
   form.onsubmit = (e) => {
     e.preventDefault();
@@ -303,30 +323,39 @@ function talk(call, userBookId) {
   function introduce() {
     pictureBox.replaceChildren(picture(call?.image));
     title.textContent = call?.title ?? 'Calling your book';
+    title.lang = page.lang = call?.bookLang ?? 'en';
     author.textContent = call?.author ?? '';
+    // Sent in English: the server knows those four by heart, and has no such list for nine of the languages.
+    quick.replaceChildren(...(QUICK_REPLIES[call?.lang] ?? []).map((text, i) => button('chip', () => reply(text, QUICK_REPLIES['en-IN'][i]), text)));
   }
 
   function paint() {
     const playing = current && !current.held;
     const reading = playing && current.say.voice === 'book';
+    const silent = playing && current.left !== undefined;
+    if (connectedAt) pictureBox.dataset.voice = playing ? 'book' : 'you';
     state.textContent = !connectedAt ? 'Connecting'
-      : playing && current.left !== undefined ? 'No sound right now. Read along here.'
+      : silent ? 'No sound right now'
       : reading ? 'Reading to you' : playing ? 'Speaking' : 'Listening';
     hint.textContent = ended ? ''
       : !mic && !typing ? 'Allow the microphone if your browser asks.'
       : busy || !connectedAt ? 'One moment.'
-      : typing ? (refused ? 'The microphone is off. Type, or tap a reply.' : 'Type, or tap a reply.')
+      : silent ? 'Read along here.'
+      : typing ? (refused === 'blocked' ? 'The microphone is blocked. Allow it in your browser’s site settings, or type here.' : refused ? 'No microphone. Type, or tap a reply.' : 'Type, or tap a reply.')
       : muted ? 'You are muted.'
       : playing ? 'Talk any time to cut in.'
-      : 'Your turn. Boliye.';
+      : 'Your turn. Just talk.';
     muteButton.replaceChildren(icon(muted ? 'micOff' : 'mic'), muted ? 'Unmute' : 'Mute');
     muteButton.disabled = !mic;
-    typeButton.replaceChildren(icon(typing ? 'mic' : 'keyboard'), typing ? 'Talk instead' : 'Type instead');
+    typeButton.replaceChildren(icon(typing ? 'mic' : 'keyboard'), typing ? 'Talk' : 'Type');
     typeButton.disabled = ended;
     form.hidden = !typing || ended || !connectedAt;
+    const at = document.activeElement; // what had the focus may be gone now, and no key does anything on the title
+    if (!dialog.contains(at) || at.disabled || at.closest('[hidden]')) title.focus({ preventScroll: true });
   }
 
   function caption(kind, text, ...extra) {
+    if (current && !page.hidden) current.readTo = scroller.scrollTop - page.offsetTop;
     page.hidden = true;
     captions.append(el('p', { className: `call-line call-line-${kind}` }, ...(kind === 'you' ? [el('span', { className: 'call-you', textContent: 'You ' })] : []), text, ...extra));
     scroller.scrollTop = scroller.scrollHeight;
@@ -354,9 +383,9 @@ function talk(call, userBookId) {
     if (queue[0]) load(spare, queue[0]);
     current = { say, deck };
     if (say.voice === 'book') {
+      heardSome = true;
       page.replaceChildren(...say.text.split(/\n+/).map((text) => el('p', { textContent: text })));
-      page.hidden = false;
-      scroller.scrollTop = page.offsetTop;
+      page.hidden = true; // play() opens it at the top
     } else {
       caption('caller', say.text);
     }
@@ -367,7 +396,10 @@ function talk(call, userBookId) {
     const mine = current;
     clearTimeout(duckTimer);
     mine.held = mine.ducked = false;
-    page.hidden = mine.say.voice !== 'book'; // a caption may have covered it while it was paused
+    if (page.hidden && mine.say.voice === 'book') { // new, or a caption covered it while it was paused
+      page.hidden = false;
+      scroller.scrollTop = page.offsetTop + (mine.readTo ?? -12);
+    }
     paint();
     if (mine.left !== undefined) {
       mine.since = Date.now();
@@ -389,6 +421,7 @@ function talk(call, userBookId) {
 
   function showInstead() { // the clip failed: its text is on screen, so leave time to read it
     if (current.left !== undefined) return;
+    heardAt ||= performance.now(); // they read it now
     current.deck.pause();
     current.left = Math.max(2500, countWords(current.say.text) * 300);
     announce.textContent = current.say.text;
@@ -424,28 +457,32 @@ function talk(call, userBookId) {
     }
   }
 
-  function reply(text) {
+  function reply(text, meaning = text) {
     if (ended) return;
     caption('you', text);
-    send({ text });
+    send({ text: meaning });
   }
 
-  /** late: it was said before the last answer arrived, so that answer still has to be heard. */
-  async function send(input, late) {
+  /** late: it was said before the last answer was heard, so that answer still has to be heard. */
+  async function send(input, late, n = ++turnNo) {
     if (over || ended || !connectedAt) return;
     if (busy) return void inbox.push(input);
     busy = true;
     clearTimeout(silenceTimer);
     hold();
-    captions.querySelector('button')?.remove();
+    captions.querySelector('button')?.parentNode.remove(); // the last problem
     if (input.event !== 'heard') paint(); // between two pieces of the book it is still reading
     try {
-      const turn = await api(`/api/calls/${call.id}/turn`, input);
+      const turn = await api(`/api/calls/${call.id}/turn?n=${n}${late && input instanceof Blob ? '&late=1' : ''}`, input); // typed or tapped words are always an answer
       busy = false;
       if (!over) take(turn, input, late);
+      else if (turn.helpline && mode !== 'call') { // they hung up before this answer came
+        helpline = true;
+        summary();
+      }
     } catch (err) {
       busy = false;
-      if (!over) broken(err, input, late);
+      if (!over) broken(err, input, late, n);
     }
   }
 
@@ -454,11 +491,13 @@ function talk(call, userBookId) {
     nextCallAt = turn.next ?? nextCallAt;
     ended = turn.ended;
     helpline ||= Boolean(turn.helpline);
+    if (ended && !turn.says.length) return finish('This call is already over. It may be open somewhere else.'); // she always says goodbye herself
     if (turn.says.length || ended) { // no says means: carry on with what was playing
       hold();
+      if (input?.event !== 'heard') heardAt = 0;
       current = null;
-      queue = [...(late && !ended ? queue.filter((say) => say.chunk == null) : []), ...turn.says];
-    }
+      queue = turn.says;
+    } else if (late && current?.left === undefined && current) current.deck.currentTime = 0; // they talked over its first words
     noises = input instanceof Blob && !turn.heard && !current && !queue.length ? noises + 1 : 0;
     if (ended) {
       inbox = [];
@@ -469,14 +508,14 @@ function talk(call, userBookId) {
     else carryOn();
   }
 
-  function broken(err, input, late) {
+  function broken(err, input, late, n) {
     if ([404, 409, 410].includes(err.status)) return finish(err.message);
     paint();
     if (inbox.length) { // something was said after it, maybe "stop"
       caption('note', err.message);
       return send(inbox.shift(), late);
     }
-    caption('note', err.message, button('secondary', () => send(input, late), 'Try again'));
+    caption('note', err.message, button('secondary', () => send(input, late, n), 'Try again'));
     announce.textContent = err.message;
     hint.textContent = '';
     silenceTimer = setTimeout(finish, 120000, err.message); // nobody is here: let the phone sleep
@@ -488,17 +527,17 @@ function talk(call, userBookId) {
       const opened = await openMic({
         ownAudio: () => Boolean(current && !current.held && current.left === undefined),
         onSpeech: hearing,
-        onClip: (pcm) => send(toWav(pcm)),
-        onLost: () => { refused = true; setTyping(true); },
+        onClip: (pcm) => send(toWav(pcm), Boolean(current) && (!heardAt || performance.now() - pcm.length / 16 < heardAt + 1000)), // nobody answers a question in its first second
+        onLost: () => { refused = 'missing'; setTyping(true); },
       });
       if (mine !== micTry) return opened.stop();
       mic = opened;
       refused = false;
       paint();
       waitForThem();
-    } catch {
+    } catch (err) {
       if (mine !== micTry) return;
-      refused = true;
+      refused = err.name === 'NotAllowedError' ? 'blocked' : 'missing';
       setTyping(true);
     }
   }
@@ -513,8 +552,10 @@ function talk(call, userBookId) {
   function setTyping(on) {
     if (over || ended) return;
     typing = on;
-    if (on) closeMic();
-    else startMic();
+    if (on) {
+      closeMic();
+      stopAsking?.();
+    } else startMic();
     carryOn();
   }
 
@@ -534,7 +575,7 @@ function talk(call, userBookId) {
       return finish(err.message);
     }
     // Do not talk over the permission question, but do not wait for it for ever.
-    await Promise.race([micSettled, new Promise((done) => setTimeout(done, 10000))]);
+    if (!typing) await Promise.race([micSettled, new Promise((done) => { stopAsking = done; setTimeout(done, 10000); })]);
     if (over) return;
     connectedAt = Date.now();
     take(turn);
@@ -563,7 +604,7 @@ function talk(call, userBookId) {
   };
   const leave = () => finish();
 
-  async function finish(problem) {
+  function finish(problem) {
     if (over) return;
     over = true;
     hold();
@@ -575,14 +616,17 @@ function talk(call, userBookId) {
     wakeLock?.release();
     removeEventListener('pagehide', leave);
     document.removeEventListener('visibilitychange', keepAwake);
-    const goodbye = ended || !call ? null : hangup();
+    summary(problem, ended || !call ? null : hangup());
+  }
 
+  async function summary(problem, goodbye) {
     const name = call?.title ?? 'your book';
     const minutes = Math.max(1, Math.round(wordsRead / 150));
     const [head, body] = helpline ? ['You matter more than any book', 'Tele-MANAS is free, day and night. Please call them now, and ask someone close to stay with you.']
       : problem ? [connectedAt ? 'The call ended early' : 'The call did not start', problem]
       : wordsRead ? [`About ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} read`, `${name} is a little less adhoori now.`]
-      : ['No reading this time', `Koi baat nahi. Your place in ${name} is saved.`];
+      : heardSome ? ['You read a little', `The next call starts again from that passage of ${name}.`]
+      : ['No reading this time', `That is fine. Your place in ${name} is saved.`];
     const nextLine = el('p', { className: 'call-next-time', textContent: 'Checking' });
     const goOn = () => { hide(); onChange(); poll(); };
     show('done', goOn,
@@ -593,8 +637,9 @@ function talk(call, userBookId) {
           ...(helpline ? [] : [el('p', { className: 'call-next' }, 'Next call'), nextLine])),
         el('div', { className: 'call-actions' },
           ...(helpline ? [el('a', { className: 'call-btn call-btn-primary', href: 'tel:14416', textContent: 'Call 14416' })] : []),
-          button(helpline ? 'secondary' : 'primary', goOn, helpline ? 'Back to the app' : 'Go on'))));
+          button(helpline ? 'secondary' : 'primary', goOn, helpline ? 'Back to the app' : 'Back to my book'))));
     mode = 'done'; // the next call may ring over this
+    poll();
 
     await goodbye; // hanging up can change the next call
     const me = await api('/api/me').catch(() => null);

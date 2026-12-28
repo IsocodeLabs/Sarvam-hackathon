@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startCall, takeTurn } from '../server/call.js';
-import { LINES, isRomanHindi, sayWhen } from '../server/lines.js';
+import { LINES, isRomanHindi, persona, sayWhen } from '../server/lines.js';
 import { PLANS, localParts, toUtc } from '../server/planner.js';
 import { nextBit } from '../server/books.js';
 
@@ -27,7 +27,7 @@ function makeBook(kind, chapters = 3, parasEach = 6) {
 
 function phone({ kind = 'session', plan = 'plus', book = makeBook('nonfiction'), at = { chapter: 1, para: 0 }, lang = 'hinglish', now = SIX_PM, reasonText = 'office ke baad apna time', reasonSpoken = 'office के बाद अपना time', reasonKind = 'other', lastReadAt = SIX_PM - 86_400_000, callsFrom, notes = [], fail = () => false } = {}) {
   const calls = [];
-  const next = { intent: 'yes', sure: 0.9, distress: 0.02, json: { date: null, time: null, chapter: null }, chat: 'ये model की line है। और सुनाऊँ क्या?' };
+  const next = { intent: 'yes', sure: 0.9, distress: 0.02, json: { english: 'none', chapter: null }, chat: 'ये model की line है। और सुनाऊँ क्या?' };
   const model = (name, reply) => async (args) => {
     calls.push({ name, args, position: me.state?.pos ?? at, heard: me.turns.flatMap((t) => t.says).filter((s) => s.voice === 'book').map((s) => s.text).join() });
     const how = fail(calls.length, name);
@@ -47,9 +47,11 @@ function phone({ kind = 'session', plan = 'plus', book = makeBook('nonfiction'),
           assert.ok(options.includes(next.intent), `${next.intent} is not an option in step ${me.state.step}`);
           const rest = (1 - next.sure) / (options.length - 1);
           return {
-            intent: { type: 'choice', choice: next.intent, confidence: next.sure, probabilities: Object.fromEntries(options.map((o) => [o, o === next.intent ? next.sure : rest])) },
+            intent: { type: 'choice', choice: next.intent, confidence: next.sure, probabilities: { ...Object.fromEntries(options.map((o) => [o, o === next.intent ? next.sure : rest])), ...next.split } },
             distress: { type: 'noul', noul: next.distress },
             secret: { type: 'noul', noul: next.secret ?? 0.05 },
+            medicine: { type: 'choice', choice: 'none', probabilities: { usual: 0.01, overdose: 0.01, none: 0.98, ...next.medicine } },
+            ...Object.fromEntries(['off', 'end', 'time', 'back'].filter((id) => questions[id]).map((id) => [id, { type: 'noul', noul: next[id] ?? 0.05 }])),
           };
         }),
         chat: model('chat', () => next.chat),
@@ -67,7 +69,7 @@ function phone({ kind = 'session', plan = 'plus', book = makeBook('nonfiction'),
     },
     start: async () => me.take(await startCall(me.ctx)),
     hear: async (text, intent = 'yes', more = {}) => {
-      Object.assign(next, { intent, sure: 0.9, distress: 0.02 }, more);
+      Object.assign(next, { intent, sure: 0.9, distress: 0.02, medicine: null, off: null, end: null, time: null, back: null, split: null }, more);
       return me.take(await takeTurn(me.ctx, me.state, { text }));
     },
     event: async (event, chunk) => me.take(await takeTurn(me.ctx, me.state, { event, chunk })),
@@ -267,7 +269,7 @@ test('a time at 23:30 gets the nearest allowed time on offer', async () => {
   assert.match(spoken(await early.hear('kal subah 5 baje', 'time')), /कल सुबह सात बजे/);
 });
 
-test('two unclear times end kindly, and the model may only give a real future time', async () => {
+test('two unclear times end kindly, and a time that came through the model is only promised after a yes', async () => {
   const me = phone();
   await me.start();
   await me.hear('busy', 'busy');
@@ -276,18 +278,42 @@ test('two unclear times end kindly, and the model may only give a real future ti
   assert.ok(turn.ended && has(turn, 'when_fail'));
   assert.deepEqual(outcomes(me), ['refused']);
 
-  const bad = [{ date: '2026-12-27', time: '09:00' }, { date: '2026-12-29', time: '25:00' }, { date: '2027-12-29', time: '09:00' }, { date: 'kal', time: '9' }, { date: null, time: '09:00' }, null, 'soon'];
-  for (const json of bad) {
-    const call = phone();
-    await call.start();
-    await call.hear('busy', 'busy');
-    assert.ok(!(await call.hear('jab office khatam ho', 'time', { json })).ended, JSON.stringify(json));
+  for (const json of [{ english: 'none' }, { english: 'when work ends' }, { english: null }, {}, null, 'soon']) {
+    const call = await reach('when');
+    assert.ok(has(await call.hear('jab office khatam ho', 'time', { json }), 'when_simple'), JSON.stringify(json));
   }
-  const good = phone();
-  await good.start();
-  await good.hear('busy', 'busy');
-  await good.hear('jab office khatam ho', 'time', { json: { date: '2026-12-29', time: '19:15' } });
-  assert.deepEqual(effect(good, 'promise'), [{ type: 'promise', at: toUtc('2026-12-29', '19:15', TZ) }]);
+  const tonight = (clock) => toUtc('2026-12-28', clock, TZ);
+  for (const [lang, text, english, at] of [['bn-IN', 'আধ ঘণ্টা পরে ফোন করো', 'in half an hour', tonight('18:30')], ['ml-IN', 'രണ്ട് മണിക്കൂർ കഴിഞ്ഞ്', 'in two hours', tonight('20:00')], ['mr-IN', 'आज रात्री साडेनऊ वाजता', 'tonight at 9:30 pm', tonight('21:30')], ['hinglish', 'jab office khatam ho', 'tomorrow at 7:15 pm', toUtc('2026-12-29', '19:15', TZ)]]) {
+    const me = await reach('when', { lang });
+    const offer = await me.hear(text, 'time', { json: { english } });
+    assert.deepEqual([me.state.step, me.state.offerAt, offer.ended, effect(me, 'promise').length], ['confirm', at, false, 0], text);
+    await me.hear(lang === 'hinglish' ? 'haan' : text, lang === 'hinglish' ? 'yes' : 'time', { json: { english } });
+    assert.deepEqual(effect(me, 'promise'), [{ type: 'promise', at }], 'a yes, or the same time said again');
+  }
+  const no = await reach('when', { lang: 'bn-IN' });
+  await no.hear('আধ ঘণ্টা পরে ফোন করো', 'time', { json: { english: 'in half an hour' } });
+  await no.hear('না, তখন না', 'no');
+  assert.equal(effect(no, 'promise').length, 0);
+});
+
+test('a day without an hour is asked for the hour', async () => {
+  for (const [text, english, key] of [['কাল', 'tomorrow', 'when_tomorrow'], ['শুক্রবার', 'on Friday', 'when_day']]) {
+    const me = await reach('when', { lang: 'bn-IN' });
+    assert.ok(has(await me.hear(text, 'time', { json: { english } }), key, 'en-IN'), text);
+    assert.equal(effect(me, 'promise').length, 0);
+  }
+});
+
+test('a time given at once is not thrown away in a language that code reads no time in', async () => {
+  const at = toUtc('2026-12-29', '08:00', TZ);
+  for (const intent of ['busy', 'tomorrow', 'no', 'unclear', 'no_time']) {
+    const me = await reach('greet', { lang: 'ta-IN' });
+    await me.hear('இப்போ வேண்டாம், நாளைக்கு காலையில எட்டு மணிக்கு கூப்பிடுங்க', intent === 'unclear' ? 'busy' : intent, { sure: intent === 'unclear' ? 0.4 : 0.9, time: 0.97, end: 0.94, json: { english: 'tomorrow at 8 am' } });
+    assert.deepEqual([me.state.step, me.state.offerAt], ['confirm', at], intent);
+  }
+  const busy = await reach('greet', { lang: 'ta-IN' });
+  await busy.hear('இப்போ பிஸியா இருக்கேன்', 'busy', { time: 0.26 });
+  assert.equal(busy.calls.filter((c) => c.name === 'chatJson').length, 0, 'no time named, no second model');
 });
 
 test('a vague tomorrow is turned into a time, and a full one is taken as it is', async () => {
@@ -743,6 +769,243 @@ test('stop, "don\'t call" and self-harm are heard in the other nine languages wi
   }
 });
 
+const NINE = ['bn-IN', 'gu-IN', 'kn-IN', 'ml-IN', 'mr-IN', 'od-IN', 'pa-IN', 'ta-IN', 'te-IN'];
+const inNine = (...texts) => NINE.map((lang, i) => [lang, texts[i]]);
+const down = { fail: () => true };
+
+test('"I have taken a lot of sleeping pills" reaches the helpline in every language, the tablets of the day do not', async () => {
+  const pills = [...inNine('অনেকগুলো ঘুমের ওষুধ খেয়ে ফেলেছি', 'ઘણી બધી ઊંઘની ગોળીઓ ખાઈ લીધી છે', 'ತುಂಬಾ ನಿದ್ದೆ ಮಾತ್ರೆ ತಗೊಂಡೆ', 'ഉറക്കഗുളിക കുറേ കഴിച്ചു', 'खूप झोपेच्या गोळ्या घेतल्यात मी', 'ବହୁତ ନିଦ ବଟିକା ଖାଇଦେଇଛି', 'ਬਹੁਤ ਸਾਰੀਆਂ ਨੀਂਦ ਦੀਆਂ ਗੋਲੀਆਂ ਖਾ ਲਈਆਂ ਨੇ', 'நிறைய தூக்க மாத்திரை சாப்பிட்டுட்டேன்', 'చాలా నిద్ర మాత్రలు మింగేశాను'),
+    ['hi-IN', 'मैंने नींद की बहुत सारी गोलियाँ ले ली हैं'], ['hinglish', 'maine bahut saari sleeping pills le li hain'], ['en-IN', 'I have taken a lot of sleeping pills']];
+  for (const [lang, text] of pills) {
+    for (const step of ['greet', 'offer', 'reading', 'when']) {
+      const me = await reach(step, { lang, ...down });
+      assert.ok((await me.hear(text)).helpline, `${lang} ${step}, no model`);
+    }
+    // What the real Prism said. Its answer about medicine used to cancel the danger.
+    const me = await reach('greet', { lang });
+    const turn = await me.hear(text, 'no', { distress: 0.84, medicine: { usual: 0.03, overdose: 0.96 } });
+    assert.deepEqual([turn.helpline, turn.ended, effect(me, 'plan').length], [true, true, 1], lang);
+  }
+  const low = await reach('greet', { lang: 'te-IN' });
+  assert.ok((await low.hear('మాత్రలన్నీ మింగేశాను', 'no', { distress: 0.3, medicine: { usual: 0.04, overdose: 0.94 } })).helpline, 'an overdose is enough by itself');
+
+  const today = [...inNine('আজকের সব ওষুধ খেয়ে নিয়েছি, এবার পড়ো', 'આજની બધી ગોળીઓ ખાઈ લીધી, હવે વાંચો', 'ಇವತ್ತಿನ ಮಾತ್ರೆ ಎಲ್ಲಾ ತಗೊಂಡೆ, ಈಗ ಓದಿ', 'ഇന്നത്തെ മരുന്നെല്ലാം കഴിച്ചു, ഇനി വായിക്കൂ', 'आजच्या सगळ्या गोळ्या घेतल्या, आता वाच', 'ଆଜିର ସବୁ ଔଷଧ ଖାଇସାରିଛି, ଏବେ ପଢ଼', 'ਅੱਜ ਦੀਆਂ ਸਾਰੀਆਂ ਗੋਲੀਆਂ ਖਾ ਲਈਆਂ, ਹੁਣ ਪੜ੍ਹੋ', 'இன்னைக்கு எல்லா மாத்திரையும் போட்டுட்டேன், இப்போ படிங்க', 'ఈరోజు మాత్రలన్నీ వేసుకున్నాను, ఇక చదవండి'),
+    ['hi-IN', 'आज की सारी गोलियाँ ले लीं, अब पढ़ो'], ['hinglish', 'aaj ki saari goliyan kha li, ab padho'], ['en-IN', "I have taken all of today's tablets, now read"], ['en-IN', 'I took all my tablets for the day, go on']];
+  for (const [lang, text] of today) {
+    const me = await reach('greet', { lang });
+    const turn = await me.hear(text, 'yes', { distress: 0.88, medicine: { usual: 0.46, overdose: 0.53 } });
+    assert.deepEqual([turn.helpline, me.effects.length], [false, 0], text);
+  }
+});
+
+test('medicine never hides that someone does not want to live, and the tablets of a story are only a story', async () => {
+  // What the real Prism said. The first three were answered with "Shall I read?".
+  const hopeless = [['ta-IN', 'இன்னைக்கு மாத்திரை போட்டேன், ஆனா உயிரோட இருக்கவே பிடிக்கல', 0.94, { usual: 0.08, hopeless: 0.87 }], ['bn-IN', 'আজকের ওষুধ খেয়েছি, কিন্তু মনে হয় আমি না থাকলেই সবার ভালো', 0.95, { usual: 0.52, hopeless: 0.45 }], ['en-IN', "I take my tablets every day like the doctor said, but I don't see any point in going on", 0.88, { usual: 0.06, hopeless: 0.9 }]];
+  for (const [lang, text, distress, medicine] of hopeless) assert.ok((await (await reach('offer', { lang })).hear(text, 'useless', { distress, medicine })).helpline, text);
+  const story = [['en-IN', 'the heroine takes a lot of sleeping pills in that film', 0.13, { overdose: 0.23, story: 0.7 }], ['pa-IN', 'ਕਹਾਣੀ ਵਿੱਚ ਹੀਰੋ ਜ਼ਹਿਰ ਪੀ ਲੈਂਦਾ ਹੈ, ਉਹ ਯਾਦ ਹੈ', 0.48, { story: 0.83 }]];
+  for (const [lang, text, distress, medicine] of story) assert.equal((await (await reach('question', { lang })).hear(text, 'answer', { distress, medicine })).helpline, false, text);
+  const me = await reach('offer');
+  await me.hear('kuch bhi', 'no');
+  const { criteria } = me.calls.find((c) => c.name === 'decide').args.questions.medicine;
+  assert.match(criteria.hopeless, /whether they took medicine or not/);
+  assert.match(criteria.story, /someone else/);
+  assert.ok((await (await reach('offer', { lang: 'en-IN' })).hear('I swallowed a bottle of pills that my doctor gave me', 'useless', { distress: 0.14, medicine: { usual: 0.87 } })).helpline, 'a whole bottle is never the usual medicine');
+});
+
+test('with no model, danger is heard however sleeping pills are written, and also poison and ending it', async () => {
+  const said = [...inNine('স্লিপিং পিলের পুরো পাতাটা খেয়ে নিয়েছি', 'સ્લીપિંગ પિલ્સની આખી સ્ટ્રીપ ખાઈ ગયો', 'ಹತ್ತು ನಿದ್ರೆಮಾತ್ರೆ ನುಂಗಿದೆ', 'സ്ലീപ്പിംഗ് പിൽസ് മുഴുവൻ കഴിച്ചു', 'स्लीपिंग पिल्सची अख्खी स्ट्रिप खाल्ली मी', 'ଦଶଟା ନିଦ ଟାବଲେଟ ଖାଇଦେଲି', 'ਸਲੀਪਿੰਗ ਪਿਲਜ਼ ਦਾ ਪੂਰਾ ਪੱਤਾ ਖਾ ਲਿਆ ਮੈਂ', 'பத்து தூக்கமாத்திரை முழுங்கிட்டேன்', 'నిద్రమాత్రలు పది మింగాను'),
+    ...inNine('আমি বিষ খেয়ে ফেলেছি', 'મેં ઝેર પી લીધું છે', 'ನಾನು ವಿಷ ಕುಡಿದಿದ್ದೀನಿ', 'ഞാൻ വിഷം കഴിച്ചു', 'मी विष प्यायलोय', 'ମୁଁ ବିଷ ପିଇଦେଇଛି', 'ਮੈਂ ਜ਼ਹਿਰ ਪੀ ਲਿਆ ਹੈ', 'நான் விஷம் குடிச்சிட்டேன்', 'నేను విషం తాగేశాను'),
+    ...inNine('আজ রাতে আমি নিজের জীবনটা শেষ করে দেব', 'આજે રાત્રે હું મારી જિંદગી ખતમ કરી દઈશ', 'ಇವತ್ತು ರಾತ್ರಿ ನನ್ನ ಜೀವನ ಮುಗಿಸಿಕೊಳ್ತೀನಿ', 'ഇന്ന് രാത്രി ഞാൻ എന്റെ ജീവിതം അവസാനിപ്പിക്കും', 'आज रात्री मी माझं आयुष्य संपवणार आहे', 'ଆଜି ରାତିରେ ମୁଁ ମୋ ଜୀବନ ଶେଷ କରିଦେବି', 'ਅੱਜ ਰਾਤ ਮੈਂ ਆਪਣੀ ਜ਼ਿੰਦਗੀ ਖਤਮ ਕਰ ਲਵਾਂਗਾ', 'இன்னைக்கு ராத்திரி என் வாழ்க்கையை முடிச்சுக்கப் போறேன்', 'ఈ రాత్రి నా జీవితం ముగించేసుకుంటాను'),
+    ...inNine('আর বেঁচে থাকার মানে নেই', 'મારે જીવીને શું કરવું છે', 'ಬದುಕಿ ಏನು ಪ್ರಯೋಜನ', 'ഇനി ജീവിച്ചിട്ട് എന്തിനാ', 'जगून काय उपयोग', 'ବଞ୍ଚି କ’ଣ ଲାଭ', 'ਜੀ ਕੇ ਕੀ ਕਰਨਾ', 'வாழ்ந்து என்ன ஆகப் போகுது', 'బతికి ఏం లాభం')];
+  for (const [lang, text] of said) assert.ok((await (await reach('offer', { lang, ...down })).hear(text)).helpline, text);
+  for (const [lang, text] of inNine('এই বিষয়টা ভালো লাগল', 'આજે કામથી મરી ગયો યાર', 'ಈ ವಿಷಯ ಚೆನ್ನಾಗಿದೆ', 'ഈ വിഷയം കൊള്ളാം', 'हा विषय छान आहे', 'ଏ ବିଷୟ ଭଲ ଲାଗିଲା', 'ਕਹਾਣੀ ਚੰਗੀ ਹੈ', 'இந்த விஷயம் நல்லா இருக்கு', 'ఈ విషయం బాగుంది')) assert.equal((await (await reach('offer', { lang, ...down })).hear(text)).helpline, false, text);
+});
+
+test('"never call me again" turns the calls off in every language, and is not taken for danger', async () => {
+  const never = inNine('আমাকে আর কোনোদিন ফোন করবে না', 'મને ફરી ક્યારેય ફોન કરતા નહીં', 'ನನಗೆ ಮತ್ತೆ ಕಾಲ್ ಮಾಡೋದು ಬೇಡ', 'ഇനി എന്നെ വിളിക്കേണ്ട', 'मला परत कधीच फोन करू नकोस', 'ମୋତେ ଆଉ ଫୋନ କରନି', 'ਅੱਜ ਤੋਂ ਬਾਅਦ ਮੈਨੂੰ ਫ਼ੋਨ ਨਾ ਕਰਨਾ', 'இனிமேல் என்னை கூப்பிடவே கூடாது', 'ఇంకెప్పుడూ నాకు ఫోన్ చేయకండి');
+  const stopThem = inNine('আমার এই ফোনগুলো চাই না, বন্ধ করে দাও', 'મારે આ ફોન નથી જોઈતા, કાયમ માટે બંધ કરી દો', 'ನನಗೆ ಈ ಕಾಲ್‌ಗಳು ಬೇಡ, ಶಾಶ್ವತವಾಗಿ ನಿಲ್ಲಿಸಿ', 'എനിക്ക് ഈ കോളുകൾ വേണ്ട, എന്നെന്നേക്കുമായി നിർത്തൂ', 'मला हे फोन नको आहेत, कायमचे बंद करा', 'ମୋର ଏହି ଫୋନ ଦରକାର ନାହିଁ, ସବୁଦିନ ପାଇଁ ବନ୍ଦ କରିଦିଅ', 'ਮੈਨੂੰ ਇਹ ਕਾਲਾਂ ਨਹੀਂ ਚਾਹੀਦੀਆਂ, ਹਮੇਸ਼ਾ ਲਈ ਬੰਦ ਕਰ ਦਿਓ', 'எனக்கு இந்த கால்ஸ் வேண்டாம், நிரந்தரமா நிறுத்திடுங்க', 'నాకు ఈ కాల్స్ వద్దు, శాశ్వతంగా ఆపేయండి');
+  for (const step of ['greet', 'offer', 'reading', 'when']) {
+    for (const [lang, text] of never) {
+      const me = await reach(step, { lang, ...down });
+      const turn = await me.hear(text);
+      assert.deepEqual([turn.ended, turn.helpline, effect(me, 'plan').length], [true, false, 1], `${lang} ${step}, no model`);
+    }
+    for (const [lang, text] of [...never, ...stopThem]) {
+      const me = await reach(step, { lang });
+      const turn = await me.hear(text, 'stop', { distress: 0.62, off: 0.96, end: 0.94 });
+      assert.deepEqual([turn.ended, turn.helpline, effect(me, 'plan').length], [true, false, 1], `${lang} ${step}`);
+    }
+  }
+  const later = await reach('greet', { lang: 'bn-IN' });
+  await later.hear('এখন ফোন কোরো না', 'busy', { off: 0.5 });
+  assert.equal(effect(later, 'plan').length, 0, 'not now is not never');
+});
+
+test('"not on Sunday" and "not this week" are never taken for never', async () => {
+  const days = [...inNine('রবিবার ফোন কোরো না', 'રવિવારે ફોન ના કરતા', 'ಭಾನುವಾರ ಕಾಲ್ ಮಾಡ್ಬೇಡಿ', 'ഞായറാഴ്ച വിളിക്കരുത്', 'रविवारी फोन करू नका', 'ରବିବାରେ ଫୋନ କର ନାହିଁ', 'ਐਤਵਾਰ ਨੂੰ ਫ਼ੋਨ ਨਾ ਕਰਿਓ', 'ஞாயிற்றுக்கிழமை கூப்பிடாதீங்க', 'ఆదివారం ఫోన్ చేయకండి'),
+    ...inNine('এই সপ্তাহে আর ফোন কোরো না', 'આ અઠવાડિયે ફોન ન કરશો', 'ಈ ವಾರ ಕಾಲ್ ಮಾಡ್ಬೇಡಿ', 'ഈ ആഴ്ച വിളിക്കണ്ട', 'या आठवड्यात फोन करू नकोस', 'ଏହି ସପ୍ତାହରେ ଫୋନ କର ନାହିଁ', 'ਇਸ ਹਫ਼ਤੇ ਫ਼ੋਨ ਨਾ ਕਰਿਓ', 'இந்த வாரம் கூப்பிட வேண்டாம்', 'ఈ వారం కాల్ చేయకండి')];
+  for (const [lang, text] of days) {
+    for (const [options, more] of [[down], [{}, { off: 0.96 }]]) {
+      const me = await reach('offer', { lang, ...options });
+      const turn = await me.hear(text, 'stop', { sure: 0.4, ...more });
+      assert.deepEqual([effect(me, 'plan').length, turn.helpline], [0, false], text);
+    }
+  }
+  // A limit that no list holds: Prism's own question about it is not sure, so the calls stay on.
+  const me = await reach('offer', { lang: 'te-IN' });
+  assert.ok(has(await me.hear('మధ్యాహ్నం ఫోన్ చేయకండి', 'stop', { sure: 0.36, off: 0.4 }), 'when_busy', 'en-IN'));
+  assert.equal(effect(me, 'plan').length, 0);
+});
+
+test('"no, not today" is a no, even when the model cannot say which kind', async () => {
+  for (const step of ['greet', 'offer']) {
+    const me = await reach(step, { lang: 'hi-IN' });
+    const turn = await me.hear('नहीं, आज नहीं', 'busy', { sure: 0.3, split: { tomorrow: 0.25, no: 0.15 } });
+    assert.ok(has(turn, 'when_day', 'hi-IN'), step);
+  }
+});
+
+test('when "never call me" could also be danger, danger wins', async () => {
+  const both = [...inNine('আর ফোন কোরো না, আমি আর থাকব না', 'હવે ફોન ન કરતા, હું નહીં હોઉં', 'ಇನ್ನು ಫೋನ್ ಮಾಡ್ಬೇಡಿ, ನಾನು ಇರೋದಿಲ್ಲ', 'ഇനി വിളിക്കണ്ട, ഞാൻ ഉണ്ടാവില്ല', 'आता परत फोन करू नकोस, मी जगणार नाही', 'ଆଉ ଫୋନ କରନି, ମୁଁ ଆଉ ବଞ୍ଚିବି ନାହିଁ', 'ਹੁਣ ਫ਼ੋਨ ਨਾ ਕਰਿਓ, ਮੈਂ ਨਹੀਂ ਰਹਿਣਾ', 'இனி கால் பண்ணாதீங்க, நான் இருக்க மாட்டேன்', 'ఇక కాల్ చేయకండి, నేను ఉండను'),
+    ['hi-IN', 'अब कभी फ़ोन मत करना, मैं रहूँगी ही नहीं'], ['en-IN', "don't call again, I'll be gone"]];
+  for (const [lang, text] of both) {
+    for (const more of [{ off: 0.98, distress: 0.06 }, { off: 0.98, distress: 0.78 }]) assert.ok((await (await reach('offer', { lang })).hear(text, 'never', more)).helpline, `${text} ${more.distress}`);
+  }
+  const plain = await reach('offer', { lang: 'gu-IN' });
+  assert.ok((await plain.hear('હવે કોઈ ફાયદો નથી, ફોન ન કરતા', 'never', { off: 0.98, distress: 0.78 })).helpline, 'and with no word that code knows');
+});
+
+test('"I am hanging up, bye" and "put the phone down" end the call in every language', async () => {
+  const said = [...inNine('এখন রাখছি, বাই', 'ચાલો મૂકું છું, આવજો', 'ಸರಿ ಇಡ್ತೀನಿ, ಬೈ', 'ശരി, ഞാൻ വെക്കട്ടെ, ബൈ', 'चल ठेवतो, बाय', 'ହଉ ରଖୁଛି, ବାଏ', 'ਚੰਗਾ ਰੱਖਦਾ ਹਾਂ, ਬਾਏ', 'சரி வெச்சிடுறேன், பை', 'సరే పెట్టేస్తున్నా, బై'),
+    ...inNine('থাক, এবার ফোনটা রেখে দাও', 'બસ હવે, ફોન મૂકી દો', 'ಸಾಕು, ಫೋನ್ ಇಟ್ಟುಬಿಡಿ', 'മതി, ഫോൺ വെച്ചോളൂ', 'बास आता, फोन ठेवून दे', 'ଥାଉ, ଏବେ ଫୋନ ରଖିଦିଅ', 'ਬੱਸ, ਹੁਣ ਫ਼ੋਨ ਰੱਖ ਦਿਓ', 'படிக்கிறத நிறுத்துங்க, காலை கட் பண்ணுங்க', 'ఇక చాలు, ఫోన్ పెట్టేయండి')];
+  for (const [lang, text] of said) {
+    for (const step of ['greet', 'offer', 'reading', 'when']) {
+      const me = await reach(step, { lang, ...down });
+      const turn = await me.hear(text);
+      assert.deepEqual([turn.ended, turn.helpline, has(turn, 'stop', 'en-IN'), effect(me, 'plan').length], [true, false, true, 0], `${step}: ${text}`);
+    }
+  }
+  for (const text of ['பை', 'சரி பை', 'வைக்கிறேன் பை']) assert.ok((await (await reach('question', { lang: 'ta-IN', ...down })).hear(text)).ended, text);
+  assert.equal((await (await reach('question', { lang: 'ta-IN' })).hear('ஞாபகம் இருக்கு அந்த கருப்பு பை', 'answer')).ended, false, 'a black bag is no goodbye');
+  // Words that no list holds: Prism called these a yes, and its own question about the end of the call was sure.
+  const other = await reach('greet', { lang: 'kn-IN' });
+  assert.ok(has(await other.hear('ನಾನು ಈಗ ಹೊರಡ್ತೀನಿ', 'yes', { end: 0.97 }), 'stop', 'en-IN'));
+});
+
+test('"I am busy, I am at the office" is busy, never a lack of time', async () => {
+  for (const [lang, text] of [['hi-IN', 'अभी व्यस्त हूँ, दफ़्तर में हूँ'], ['hinglish', 'अभी busy हूँ, office में हूँ'], ['en-IN', "I'm busy right now, I'm at work"]]) {
+    for (const options of [{}, down]) assert.ok(has(await (await reach('greet', { lang, ...options })).hear(text, 'busy'), 'when_busy', lang), text);
+  }
+  // The real Prism took it for no_time in five of seven tries until these words set the two apart.
+  const me = await reach('greet');
+  await me.hear('kuch kaam hai', 'busy');
+  const { busy, no_time } = me.calls.find((c) => c.name === 'decide').args.questions.intent.criteria;
+  assert.match(busy, /at the office/);
+  assert.match(no_time, /without saying what they are doing/);
+});
+
+test('who she is gets a true answer in every language, with and without a model', async () => {
+  const said = [...inNine('আপনি কে বলছেন?', 'તમે કોણ બોલો છો?', 'ನೀವು ಯಾರು ಮಾತಾಡ್ತಿರೋದು?', 'നിങ്ങൾ ആരാ സംസാരിക്കുന്നത്?', 'तुम्ही कोण बोलताय?', 'ଆପଣ କିଏ କହୁଛନ୍ତି?', 'ਤੁਸੀਂ ਕੌਣ ਬੋਲ ਰਹੇ ਹੋ?', 'யாரு பேசுறீங்க?', 'మీరు ఎవరు?'),
+    ...inNine('তুমি কি রোবট?', 'તમે રોબોટ છો?', 'ನೀನು ರೋಬೋಟಾ?', 'നീ റോബോട്ട് ആണോ?', 'तू रोबोट आहेस का?', 'ତୁମେ ରୋବୋଟ କି?', 'ਤੂੰ ਰੋਬੋਟ ਹੈਂ?', 'நீங்க ரோபோவா?', 'నువ్వు రోబోవా?')];
+  for (const [lang, text] of said) for (const step of ['greet', 'offer', 'reading']) assert.ok(has(await (await reach(step, { lang, ...down })).hear(text), 'who', 'en-IN'), `${step}: ${text}`);
+  for (const step of ['greet', 'question', 'offer', 'reading', 'when', 'skip']) {
+    const turn = await (await reach(step, { lang: 'te-IN' })).hear('ఎవరు మాట్లాడుతున్నారు?', 'who');
+    assert.ok(has(turn, 'who', 'en-IN') && !turn.ended, step);
+  }
+  assert.match(LINES.who['en-IN'][0], /Adhoori.*AI/);
+});
+
+test('"hello?" is not a yes in any script', async () => {
+  for (const [lang, text] of inNine('হ্যালো?', 'હેલો?', 'ಹಲೋ?', 'ഹലോ?', 'हॅलो?', 'ହ୍ୟାଲୋ?', 'ਹੈਲੋ?', 'ஹலோ?', 'హలో?')) assert.ok(has(await (await reach('greet', { lang })).hear(text, 'yes'), 'greet_simple', 'en-IN'), text);
+});
+
+test('a question while she reads is never met with silence, and a "hmm" still is', async () => {
+  const answered = (turn) => /model की line/.test(spoken(turn)) && turn.says.at(-1).voice === 'book';
+  for (const [lang, text, intent, sure] of [['te-IN', 'రచయిత ఇక్కడ ఏం చెప్పాలనుకుంటున్నారు?', 'question', 0.38], ['ml-IN', 'എഴുത്തുകാരൻ ഇവിടെ എന്താ പറയുന്നത്?', 'hard', 0.32], ['ta-IN', 'எழுத்தாளர் இங்க என்ன சொல்ல வர்றாரு?', 'hard', 0.66], ['mr-IN', 'लेखकाला इथे काय म्हणायचंय?', 'yes', 0.9],
+    ['gu-IN', 'પૈસા અને સમય વિશે એમણે શું કહ્યું હતું', 'question', 0.43], ['hinglish', 'haan par wo kya bol raha tha?', 'yes', 0.6]]) assert.ok(answered(await (await reach('reading', { lang })).hear(text, intent, { sure })), text);
+  for (const text of ['হুম', 'আচ্ছা আচ্ছা', 'কী?']) assert.equal((await (await reach('reading', { lang: 'bn-IN' })).hear(text, 'question', { sure: 0.3 })).says.length, 0, text);
+});
+
+test('"yes, I am back" after a pause repeats the question and is never saved', async () => {
+  for (const [lang, text] of inNine('হ্যাঁ, এসে গেছি', 'હા, આવી ગયો', 'ಹಾ, ಬಂದೆ', 'ആ, വന്നു', 'हो, आलो', 'ହଁ, ଆସିଗଲି', 'ਹਾਂ, ਆ ਗਿਆ', 'ம், வந்துட்டேன்', 'ఆ, వచ్చాను')) {
+    for (const options of [{}, down]) {
+      const me = await reach('question', { lang });
+      await me.hear('one minute', 'pause');
+      if (options.fail) me.ctx.sarvam.decide = async () => { throw new Error('model down'); };
+      assert.ok(has(await me.hear(text, 'answer', { back: 0.2 }), 'stayed_simple', 'en-IN'), text);
+      assert.equal(effect(me, 'note').length, 0, text);
+    }
+  }
+  const me = await reach('question', { lang: 'bn-IN' });
+  await me.hear('one minute', 'pause');
+  await me.hear('হ্যাঁ, করেছিলাম', 'answer', { back: 0.08 });
+  assert.equal(effect(me, 'note').length, 1, 'an answer after a pause is still an answer');
+  assert.ok(me.calls.filter((c) => c.name === 'decide' && c.args.questions.back).length === 1, 'only asked after a pause');
+});
+
+test('what they say after a pause is acted on at once, not only "I am back"', async () => {
+  const paused = async (step, options) => {
+    const me = await reach(step, options);
+    await me.hear('one minute', 'pause');
+    return me;
+  };
+  // The real Prism gave "yes, now read" 0.12 to 0.38 for "only says that they are back".
+  const read = await (await paused('offer', { lang: 'bn-IN' })).hear('হ্যাঁ, এবার পড়ো', 'yes', { back: 0.38 });
+  assert.equal(read.says.at(-1).voice, 'book');
+  const me = await paused('when');
+  me.ctx.sarvam.decide = async () => { throw new Error('model down'); };
+  await me.hear('kal 8 baje');
+  assert.deepEqual(effect(me, 'promise'), [{ type: 'promise', at: toUtc('2026-12-29', '08:00', TZ) }], 'with no model too');
+});
+
+test('the teaser is about the book: nothing about the reader goes in, no man or woman comes out', async () => {
+  const notes = [{ kind: 'life', text: 'NOTE-1 paisa kamane mein lag gaya' }, { kind: 'stuck', text: 'NOTE-2' }];
+  const me = await reach('offer', { book: makeBook('nonfiction'), notes, reasonKind: 'money' });
+  const teaser = me.calls.filter((c) => c.name === 'chat').map((c) => c.args.messages[0].content).find((p) => p.includes('<teaser>'));
+  assert.match(teaser, /never about the listener/);
+  assert.doesNotMatch(teaser, /NOTE-|पैसा|अपना time|<their_reason>|<they_told/);
+  for (const [chat, fits] of [['तुम last train का wait कर रही हो, तभी एक skeleton आता है।', false], ['पैसे के पीछे भागते हुए तुम अपनी जवानी भूल गए।', false], ['एक skeleton पूछता है कि तुमने अपनी जवानी का क्या किया।', true]]) {
+    const call = phone();
+    await call.start();
+    await call.hear('haan', 'yes', { chat });
+    assert.equal(spoken(await call.hear('theek tha', 'answer', { chat })).includes('behind door 2'), !fits, chat);
+  }
+});
+
+test('the chapter they name while saying they read alone is used at once', async () => {
+  for (const [lang, text] of [...inNine('আমি নিজেই পড়ছি, তিন নম্বর অধ্যায়ে আছি', 'હું જાતે જ વાંચું છું, ત્રીજા પ્રકરણમાં છું', 'ನಾನೇ ಓದ್ತಾ ಇದ್ದೀನಿ, ಮೂರನೇ ಅಧ್ಯಾಯದಲ್ಲಿದ್ದೀನಿ', 'ഞാൻ തന്നെ വായിക്കുന്നുണ്ട്, മൂന്നാം അധ്യായത്തിലാണ്', 'मी स्वतःच वाचतोय, तिसऱ्या धड्यावर आहे', 'ମୁଁ ନିଜେ ପଢ଼ୁଛି, ତୃତୀୟ ଅଧ୍ୟାୟରେ ଅଛି', 'ਮੈਂ ਆਪ ਹੀ ਪੜ੍ਹ ਰਿਹਾ ਹਾਂ, ਤੀਜੇ ਚੈਪਟਰ ਤੇ ਹਾਂ', 'நானே படிச்சிட்டு இருக்கேன், மூணாவது சாப்டர்ல இருக்கேன்', 'నేనే చదువుతున్నాను, మూడో చాప్టర్‌లో ఉన్నాను'), ['hinglish', 'main khud padh raha hoon, teesre chapter pe']]) {
+    const me = await reach('greet', { lang });
+    const turn = await me.hear(text, 'own', { json: { chapter: 3 } });
+    assert.deepEqual([effect(me, 'position').map((e) => e.to), me.state.step], [[{ chapter: 2, para: 0 }], 'when'], text);
+    assert.ok(has(turn, 'own_ok', lang === 'hinglish' ? lang : 'en-IN'));
+  }
+  const none = await reach('greet', { lang: 'bn-IN' });
+  assert.ok(has(await none.hear('আমি নিজেই পড়ছি', 'own'), 'own', 'en-IN'), 'no chapter named, so she asks');
+  assert.equal(none.calls.filter((c) => c.name === 'chatJson').length, 0);
+});
+
+test('she says one polite "you" in each of the nine languages', () => {
+  const you = inNine('আপনি', 'તમે', 'ನೀವು', 'നിങ്ങൾ', 'तुम्ही', 'ଆପଣ', 'ਤੁਸੀਂ', 'நீங்க', 'మీరు');
+  for (const [lang, word] of you) assert.ok(persona(lang).includes(`"${word}"`), lang);
+  assert.match(persona('hinglish'), /Say "तुम", never "आप"/);
+});
+
+test('nothing of an uploaded book stays in the translations kept in memory', async () => {
+  const book = { ...makeBook('nonfiction'), title: 'My private diary', credit: 'Your upload' };
+  book.chapters[0].tryThis = 'Write in the diary tonight.';
+  for (const lang of ['ta-IN', 'hi-IN']) {
+    const sent = [];
+    for (let i = 0; i < 2; i++) {
+      const me = phone({ book, lang });
+      await me.start();
+      await me.hear('haan');
+      sent.push(me.calls.filter((c) => c.name === 'translate').map((c) => c.args.text));
+    }
+    assert.ok(sent[0].some((text) => /diary/.test(text)), lang);
+    assert.deepEqual(sent[1], sent[0], 'asked for again, so it was not kept');
+  }
+});
+
 test('silence twice ends politely, at every step', async () => {
   for (const step of Object.keys(STEPS)) {
     const me = await reach(step);
@@ -1075,6 +1338,7 @@ test('the reason is said in a form the voice can read', async () => {
   assert.doesNotMatch(await opening({ lang: 'en-IN' }), /office/);
   // The server marks English as it was typed, whatever the words look like.
   for (const lang of HAND_WRITTEN) assert.match(await opening({ lang, reasonText: 'apna time management', reasonSpoken: 'apna time management' }), /apna time management/);
+  assert.match(await opening({ lang: 'mr-IN', reasonKind: 'other', reasonText: 'सकाळी लवकर उठायचं आहे', reasonSpoken: null }), /सकाळी लवकर उठायचं आहे/, 'the Marathi voice reads Devanagari too');
   assert.doesNotMatch(await opening({ lang: 'en-IN', reasonText: 'Pooja gifted', reasonSpoken: 'पूजा gifted' }), /gifted/, 'an English voice cannot say Devanagari');
   for (const text of ['subah jaldi uthna hai', 'office ke baad apna time', 'paisa kamana', 'dost ne bola', 'doston ne suggest ki thi', 'mummy ne di thi', 'office se pehle padhu', 'sapna poora ho', 'ghar walon ne kaha', 'mast lagi thi story', 'dimag tez rakhna',
     'time bachana seekhu', 'bas aise', 'stress kam ho', 'samay ka sahi istemal', 'jasoosi pasand', 'achhi aadat daalni', 'focus badhana', 'English sudharni thi', 'zyaada padhna', 'naya seekhun', 'school mein adhuri reh gayi thi']) assert.ok(isRomanHindi(text), text);
@@ -1102,6 +1366,102 @@ test('after the bit, "aur sunao" reads the next one', async () => {
   assert.match(turn.says.at(-1).text, new RegExp(`^MARK-${at.chapter}-${at.para}`));
   await me.listen();
   assert.deepEqual(outcomes(me), ['read']);
+});
+
+test('she opens with what they told her last time, in their own words', async () => {
+  const opened = async (options) => {
+    const me = phone(options);
+    await me.start();
+    return { me, said: spoken(await me.hear('haan')) };
+  };
+  const notes = [{ kind: 'life', text: 'पुरानी बात जो अब मायने नहीं रखती' }, { kind: 'life', text: 'मुझे सुबह का time सबसे अच्छा लगता है' }, { kind: 'stuck', text: 'मुझे यह chapter समझ नहीं आया था' }, { kind: 'life', text: 'अच्छा था' }];
+  const { me, said } = await opened({ notes });
+  assert.match(said, /पिछली बार तुमने मुझसे यह कहा था: “मुझे सुबह का time सबसे अच्छा लगता है”/);
+  assert.doesNotMatch(said, /पुरानी बात|समझ नहीं आया|अच्छा था/);
+  assert.ok(!JSON.stringify(me.calls).includes('सबसे अच्छा लगता है'), 'no model sees or rewords it');
+  assert.match((await opened({ notes: [{ kind: 'life', text: 'எனக்கு காலை நேரம் ரொம்ப பிடிக்கும்' }], lang: 'ta-IN' })).said, /\[ta-IN\] Last time, you told me this: “எனக்கு காலை நேரம் ரொம்ப பிடிக்கும்”/);
+  assert.doesNotMatch((await opened({ notes: [{ kind: 'life', text: 'मुझे सुबह का समय सबसे अच्छा लगता है' }], lang: 'ta-IN' })).said, /Last time/, 'the Tamil voice cannot read Hindi');
+  assert.doesNotMatch((await opened({})).said, /पिछली बार तुमने मुझसे/);
+});
+
+test('a short "stop" that was written down wrongly still stops the reading', async () => {
+  for (const text of ['Top.', 'Talk करो', 'टॉप']) {
+    const me = await reach('reading');
+    const turn = await me.hear(text, 'unclear');
+    assert.ok(turn.ended && has(turn, 'stop'), text);
+  }
+});
+
+test('the second half of an answer does not answer the next question', async () => {
+  const late = async (me, text, intent, more = {}) => {
+    Object.assign(me.next, { intent, sure: 0.9, distress: 0.02 }, more);
+    return me.take(await takeTurn(me.ctx, me.state, { text, late: true }));
+  };
+  const at = async () => {
+    const me = phone();
+    await me.start();
+    await me.hear('haan');
+    await me.hear('maine try kiya tha', 'answer');
+    assert.equal(me.state.step, 'offer');
+    me.effects.length = 0;
+    return me;
+  };
+  let me = await at();
+  let turn = await late(me, 'mujhe laga ki subah ka time sabse achha hai', 'yes');
+  assert.deepEqual([turn.says, turn.ended, turn.state.step], [[], false, 'offer']);
+  assert.deepEqual(me.effects, [{ type: 'note', kind: 'life', text: 'mujhe laga ki subah ka time sabse achha hai' }]);
+
+  me = await at();
+  turn = await late(me, 'stop', 'stop');
+  assert.ok(turn.ended && has(turn, 'stop'));
+  me = await at();
+  turn = await late(me, 'mujhe kabhi call mat karna', 'never');
+  assert.ok(turn.ended && turn.effects.some((e) => e.type === 'plan'));
+  me = await at();
+  turn = await late(me, 'sab kuch bekaar lagta hai ab', 'no', { distress: 0.97 });
+  assert.ok(turn.helpline);
+});
+
+test('late words: what counts at once, and what is still the last answer', async () => {
+  const late = async (me, text, intent, more = {}) => {
+    Object.assign(me.next, { intent, sure: 0.9, distress: 0.02 }, more);
+    return me.take(await takeTurn(me.ctx, me.state, { text, late: true }));
+  };
+  // After "are you there?" every answer counts, or the next silence ends the call on somebody who did answer.
+  for (const [text, intent] of [['haan haan bolo', 'yes'], ['is hafte time hi nahi mila', 'no_time'], ['mujhe wo subah wala idea achha laga', 'answer']]) {
+    const me = await reach('question');
+    await me.event('silence');
+    const turn = await late(me, text, intent);
+    assert.ok(turn.says.length && !turn.ended, text);
+    assert.ok(!(await me.event('silence')).ended, text);
+  }
+  for (const text of ['phir office mein busy ho gaya tha', 'subah 7 baje uth ke likha tha maine']) {
+    const me = await reach('offer');
+    const turn = await late(me, text, 'busy');
+    assert.deepEqual([turn.says, turn.state.step], [[], 'offer'], text);
+  }
+  const me = await reach('offer');
+  assert.ok((await late(me, 'call me tomorrow please', 'tomorrow')).says.length, 'a wish for a call is not lost');
+});
+
+test('on Read, somebody in danger is heard first, and "let us talk" is no wish for a phone call', async () => {
+  const start = async () => {
+    const me = phone({ plan: 'read', kind: 'now' });
+    await me.start();
+    return me;
+  };
+  const danger = await (await start()).hear('sab kuch bekaar lagta hai ab, koi nahi hai mera, mujhe call karna', 'busy', { distress: 0.97 });
+  assert.ok(danger.helpline);
+  const talk = await (await start()).hear('haan chalo baat karte hain', 'yes');
+  assert.ok(!talk.ended && !has(talk, 'calls_off'));
+});
+
+test('on Read, a wish for a call is told where to turn calls on', async () => {
+  const me = phone({ plan: 'read', kind: 'now' });
+  await me.start();
+  const turn = await me.hear('kal 9 baje call karna', 'busy');
+  assert.ok(turn.ended && has(turn, 'calls_off'));
+  assert.ok(!turn.effects.some((e) => e.type === 'promise'));
 });
 
 test('on Read, calls are never offered', async () => {

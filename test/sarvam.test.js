@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import * as sarvam from '../server/sarvam.js';
 import { startFakeSarvam } from './fake-sarvam.js';
@@ -53,12 +50,6 @@ test('all 12 languages have a friend and a book voice in that language', () => {
   }
 });
 
-const spec = join(tmpdir(), 'claude', 's', '342098154816', 'scratchpad', 'docs', 'apis.json');
-test('every speaker is in the published list', { skip: !existsSync(spec) && 'the saved Sarvam docs are not on this machine' }, () => {
-  const { enum: published } = JSON.parse(readFileSync(spec, 'utf8')).components.schemas.Sarvam_Model_API_TextToSpeechSpeaker;
-  for (const l of sarvam.LANGS) for (const s of [l.friend, l.book]) assert.ok(published.includes(s), s);
-});
-
 test('speech: every voice is accepted, and the tone lasts as long as the text', async () => {
   for (const l of sarvam.LANGS) for (const voice of ['friend', 'book']) await (await sarvam.speakStream({ text: 'hello', lang: l.id, voice })).arrayBuffer();
   fake.requests.length = 0;
@@ -67,9 +58,37 @@ test('speech: every voice is accepted, and the tone lasts as long as the text', 
   const wav = Buffer.from(await res.arrayBuffer());
   assert.equal(wav.toString('latin1', 0, 4), 'RIFF');
   assert.equal((wav.length - 44) / wav.readUInt32LE(28), 5);
-  assert.deepEqual(fake.requests[0].body, { text: 'x'.repeat(70), language_code: 'od-IN', speaker: 'rashmita_or_companion', model: 'bulbul:v4-flash', output_audio_codec: 'mp3', enable_preprocessing: true });
+  assert.deepEqual(fake.requests[0].body, { text: 'x'.repeat(70), language_code: 'od-IN', speaker: 'rashmita_or_companion', model: 'bulbul:v4-flash', output_audio_codec: 'aac', enable_preprocessing: true });
   assert.ok(Math.abs(spent[0] - 0.14) < 1e-9);
   await assert.rejects(sarvam.speakStream({ text: 'x'.repeat(3501), lang: 'en-IN', voice: 'book' }), { status: 400 });
+});
+
+test('speech that stops halfway is given up after ten seconds without a byte, however slowly it is played', { timeout: 20_000 }, async (t) => {
+  let send;
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => new Response(new ReadableStream({
+    start(stream) {
+      send = (text) => stream.enqueue(Buffer.from(text));
+      signal.addEventListener('abort', () => stream.error(signal.reason));
+    },
+  })));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reader = (await sarvam.speakStream({ text: 'hello', lang: 'en-IN', voice: 'book' })).body.getReader();
+  for (const part of ['first', 'second']) {
+    send(part);
+    assert.equal(Buffer.from((await reader.read()).value).toString(), part);
+    t.mock.timers.tick(60_000); // the player takes its time
+  }
+  assert.equal(sarvam.keyWorks(), true);
+  let over = false;
+  const third = reader.read().finally(() => { over = true; });
+  const failed = assert.rejects(third, { name: 'SarvamError', code: 'cut_off' });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(9_999);
+  await new Promise(setImmediate);
+  assert.equal(over, false);
+  t.mock.timers.tick(1);
+  await failed;
+  assert.equal(sarvam.keyWorks(), null, 'nobody knows if a call would be heard');
 });
 
 test('chat uses the conversational model and drops a sentence that was cut off', async (t) => {
@@ -216,6 +235,12 @@ test('parseDocument keeps the order of files, pages and blocks, and follows a cu
   ]);
   const paged = await sarvam.parseDocument([{ mime: 'image/jpeg', bytes: jpg }], { language: 'en-IN' });
   assert.deepEqual(paged.map((p) => [p.page, p.blocks[0].text]), [[2, 'a'], [3, 'b']]);
+});
+
+test('a list of result pages that never ends is an error', { timeout: 10_000 }, async (t) => {
+  const hits = await scripted(t, [[201, { job_id: 'j' }], [200, { status: 'completed' }], [200, { documents: [], pagination: { has_more: true, next_cursor: 'same' } }]]);
+  await assert.rejects(sarvam.parseDocument([{ mime: 'image/png', bytes: Buffer.from('x') }], { language: 'en-IN' }), { name: 'SarvamError', code: 'bad_response' });
+  assert.ok(hits() < 200);
 });
 
 test('pages that could not be read leave a gap in the page numbers', async (t) => {

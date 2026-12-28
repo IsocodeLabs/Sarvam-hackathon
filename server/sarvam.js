@@ -142,12 +142,13 @@ export async function decide({ state, questions, timeoutMs = 4000 }) {
   return res.answers;
 }
 
-export async function transcribe(bytes, { mime = 'audio/wav', keyterms = [], timeoutMs = 8000 } = {}) {
+export async function transcribe(bytes, { mime = 'audio/wav', lang = 'en-IN', keyterms = [], timeoutMs = 8000 } = {}) {
   const form = new FormData();
   form.set('file', new Blob([bytes], { type: mime }), 'clip');
   form.set('model', 'saaras:v4');
   form.set('mode', 'codemix');
-  form.set('language_code', 'unknown');
+  // Left to guess, Saaras writes some Hindi in Punjabi or Gujarati letters. English speakers here mix languages, so theirs stays open.
+  form.set('language_code', lang === 'en-IN' ? 'unknown' : LANGS.find((l) => l.id === lang).tts);
   const terms = keyterms.map((t) => t.slice(0, 64)).slice(0, 50);
   if (terms.length) form.set('keyterms', JSON.stringify(terms));
   const res = await request('/speech-to-text', { form, timeoutMs });
@@ -161,21 +162,36 @@ export async function transcribe(bytes, { mime = 'audio/wav', keyterms = [], tim
 
 export async function speakStream({ text, lang, voice }) {
   const { tts, [voice]: speaker } = LANGS.find((l) => l.id === lang);
-  // Only the wait for the first byte is short: the audio itself may be read as slowly as it is played.
-  const slowStart = new AbortController();
-  const timer = setTimeout(() => slowStart.abort(), 10_000);
-  try {
-    const res = await request('/text-to-speech/stream', {
-      // Without preprocessing Bulbul is not told how to read years, money and times.
-      json: { text, language_code: tts, speaker, model: 'bulbul:v4-flash', output_audio_codec: 'mp3', enable_preprocessing: true },
-      signal: AbortSignal.any([slowStart.signal, AbortSignal.timeout(300_000)]),
-      raw: true,
-    });
-    spend(text.length * PRICE.ttsChar);
-    return res;
-  } finally {
-    clearTimeout(timer);
-  }
+  // Only each wait for Sarvam is short: the audio itself may be read as slowly as it is played.
+  const silent = new AbortController();
+  const inTime = async (work) => {
+    const timer = setTimeout(() => silent.abort(), 10_000);
+    try {
+      return await work;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const res = await inTime(request('/text-to-speech/stream', {
+    // Without preprocessing Bulbul is not told how to read years, money and times. Edge keeps an MP3 stream silent until about 1 MB has arrived.
+    json: { text, language_code: tts, speaker, model: 'bulbul:v4-flash', output_audio_codec: 'aac', enable_preprocessing: true },
+    signal: AbortSignal.any([silent.signal, AbortSignal.timeout(300_000)]),
+    raw: true,
+  }));
+  spend(text.length * PRICE.ttsChar);
+  const reader = res.body.getReader();
+  const body = new ReadableStream({
+    async pull(stream) {
+      const { done, value } = await inTime(reader.read()).catch(() => {
+        if (works) works = null;
+        throw new SarvamError('Sarvam POST /text-to-speech/stream stopped halfway', { code: 'cut_off' });
+      });
+      if (done) stream.close();
+      else stream.enqueue(value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  }, { highWaterMark: 0 });
+  return new Response(body, res);
 }
 
 export async function transliterate({ text, timeoutMs = 5000 }) {
@@ -234,10 +250,13 @@ export async function parseDocument(files, { language }) {
 
   const documents = [];
   let cursor = '';
+  let more = 0;
   do {
     const res = await ask(`${path}/results${cursor && `?cursor=${encodeURIComponent(cursor)}`}`, 30_000);
     documents.push(...res.documents);
     cursor = res.pagination?.has_more ? res.pagination.next_cursor : '';
+    // We sent 20 pages at most, so a list that goes on and on is broken.
+    if (cursor && (++more > 100 || Date.now() > deadline)) throw new SarvamError('Sarvam document results never end', { code: 'bad_response' });
   } while (cursor);
 
   let offset = 0;

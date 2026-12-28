@@ -18,7 +18,7 @@ Change this file in the same commit as any interface it describes.
 - Comments explain only a *why* the code cannot show, in one line.
 - A known shortcut gets `// shortcut: <limit>, <when to upgrade>`.
 - Never cut validation of outside input, error handling that prevents data loss, security or accessibility.
-- Never log or return the API key, transcripts, or a reader's notes.
+- Never log or return the API key, transcripts, or a reader's notes (only the reader sees their own). A call quotes the last note word for word; no model gets the notes, because it once made up things about the reader from them.
 - Tests use `node --test` and need no network and no real key.
 - Use `path`/`URL` helpers, never hand-joined separators.
 
@@ -61,7 +61,7 @@ Book.partial = null | { nextPage: number | null }  // an upload that holds only 
 Bit = { from: Position, to: Position, chapter, chapterTitle, paras: [string], words, endsChapter, endsBook }
       // `to` is the Position to store once the bit is finished. A bit never crosses a chapter.
 
-User = { id, tz, lang, plan: 'read'|'sure'|'plus', sessionTime: 'HH:MM', ignoredStreak, activeUserBookId, dropNotice }
+User = { id, tz, lang, plan: 'read'|'sure'|'plus' (new readers start on 'read'), sessionTime: 'HH:MM', ignoredStreak, activeUserBookId, dropNotice }
 UserBook = { id, bookId, reasonKind, reasonText, reasonSpoken /* the reason as the voice should say it: Devanagari when it was typed in Roman Hindi, as typed when it is English, null while unknown */, chapter, para, bitWords, finishedStreak, lastReadAt, status: 'reading'|'finished'|'dropped' }
 Note = { id, at, kind: 'reason'|'stuck'|'tried'|'life'|'promise', text }
 ```
@@ -75,7 +75,7 @@ Note = { id, at, kind: 'reason'|'stuck'|'tried'|'life'|'promise', text }
 
 | Plan | Id | Calls the app may start per day | Pushes per call after an excuse |
 |---|---|---|---|
-| Read | `read` | 0 (the reader can still tap "Talk about it") | 0 |
+| Read | `read` | 0 (the reader can still tap "Call me now") | 0 |
 | ReadSure | `sure` | 2: the session call, plus one reminder if missed | 1 |
 | ReadSure+ | `plus` | 3: session, reminder, and any call-back they promised | 3 |
 
@@ -84,7 +84,8 @@ Note = { id, at, kind: 'reason'|'stuck'|'tried'|'life'|'promise', text }
 - "Stop" always wins, in every plan, decided by code and not by a model.
 - A promised time that would break the daily limit is never agreed to: the caller says today's calls are used up and offers the same time tomorrow.
 - After distress on a call, calls are turned off (plan `read`) until the reader turns them on again.
-- After 3 ignored calls in a row the plan drops one level and the reader is told.
+- After 3 ignored calls in a row the plan drops one level and the reader is told. A ring they had no way to hear is not ignored: no page of theirs
+  asked for it (`calls.shown`) and they have no push address. The bit does not shrink for it either.
 - Calls the reader starts themselves do not count towards the plan's limit and may happen at any hour.
 
 ## A. `server/books.js` and `server/planner.js` (pure functions, no I/O)
@@ -94,7 +95,7 @@ Note = { id, at, kind: 'reason'|'stuck'|'tried'|'life'|'promise', text }
 export const BIT_WORDS = { start: 450, min: 150, max: 900 };      // about 3 minutes at the start
 export function countWords(text)
 export function toParas(text)                                      // cleans hard line breaks, splits any paragraph over 180 words at sentence ends (। ? ! .)
-export function textToChapters(text, fallbackTitle)                // [{title, paras}], finds headings like "Chapter 4", "IV", "अध्याय 2"; one chapter if none
+export function textToChapters(text, fallbackTitle)                // [{title, paras}], finds headings like "Chapter 4", "IV", "अध्याय 2"; equal parts of about 3,000 words (40 at most) if a long text has none
 export function nextBit(book, position, targetWords)               // Bit | null at the end of the book. Absorbs a leftover under 35% of the target
 export function progress(book, position)                           // { percent, wordsLeft, minutesLeft }
 export function adaptBitWords(userBook, event)                     // event 'finished'|'missed' -> { bitWords, finishedStreak }. +20% after 3 finished in a row, -30% on a miss, kept inside BIT_WORDS
@@ -135,7 +136,7 @@ export async function chat({ system, messages, maxTokens = 160, temperature = 0.
 export async function chatJson({ system, user, name, schema, maxTokens = 700, timeoutMs = 20000 })          // object, model sarvam-105b, json_schema with strict, reasoning off
 export async function decide({ state, questions, timeoutMs = 4000 })                                        // answers, model sarvam-prism, POST /v2/systemone
 export async function transcribe(bytes, { mime = 'audio/wav', keyterms = [], timeoutMs = 8000 })            // { text, languageCode }, saaras:v4, mode codemix, language unknown
-export async function speakStream({ text, lang, voice })                                                    // Response from /text-to-speech/stream, bulbul:v4-flash, mp3. voice 'friend'|'book'
+export async function speakStream({ text, lang, voice })                                                    // Response from /text-to-speech/stream, bulbul:v4-flash, AAC. Gives up with code 'cut_off' after 10 s without a byte. voice 'friend'|'book'
 export async function transliterate({ text, timeoutMs = 5000 })                                              // Roman Hindi -> Devanagari string, POST /transliterate
 export function isRefused()                                                                                 // true for 60 s after Sarvam answered 401, 402 or 403
 export function keyWorks()                                                                                  // true: the last speech we asked for worked. false: refused since then. null: nobody knows (nothing spoken yet, or the last try failed)
@@ -199,7 +200,7 @@ Flow. Code decides every step; the model only phrases things.
 1. **Greet**: who is calling, which book, "free for 3 minutes?" A promise call opens with "you asked me to call at this time".
 2. **Free** -> **recap** in two or three sentences, only from text before the reader's position (at the very start of a book there is nothing to recap, so say why they started it instead).
 3. **One question**: nonfiction at the start of a chapter, "did you try …?" with the `tryThis` of the chapter before; otherwise, what stayed with them. Save the answer as a note, react to what they said in one line.
-4. **Hook** of the current chapter tied to their reason (nonfiction) and "shall I read the next 3 minutes?"
+4. **Hook** of the current chapter and "shall I read the next 3 minutes?"
 5. **Read** the next bit word for word, in `voice:'book'` chunks. Send the first chunk; send the next one when `heard` arrives. After a break of any kind, carry on from the same chunk.
 6. **After**: nonfiction, one thing to try; fiction, `askThis` if the chapter just ended, else "what do you think so far?" Then "when should I call next?" -> `promise` -> goodbye. On the `read` plan do not offer calls.
 - **Busy** -> "when should I call?" -> understood time -> repeat the time back -> goodbye. If the time is outside 07:00-22:00, say so and offer the nearest allowed time. A clear time with "not before that" beside it is offered back before it is booked. Two failed tries: end kindly.
@@ -208,11 +209,11 @@ Flow. Code decides every step; the model only phrases things.
 - **Boring** -> offer skip to the next chapter or stop this book; do not push.
 - **A question about the book** -> answer only from text they have already read, else say it comes later. Then return to where the call was.
 - **Silence** -> ask once if they are there, then end politely.
-- **Distress** (Prism yes/no above 0.35 and not only about ordinary medicine, or certain words of self-harm caught by code). Danger words that may be harmless go to Prism before anything else is done: an accident ("sabzi kaatte hue haath kaat liya"), the day's medicines ("aaj ki saari dawaiyan kha li"), a story or a relative ("hero ne zeher kha liya"), a joke ("chai ke bina zinda nahi rahungi"). With no model to ask they count as distress. Code acts by itself on "stop", "never call", "ruko" and "who are you?" only when nothing but filler is said beside them; otherwise Prism hears the sentence first -> drop the book, say something kind, mention Tele-MANAS on 14416, end. No pushing, no note.
+- **Distress** (Prism yes/no above 0.35, or above 0.65 when the sentence also asks for no more calls, unless the medicine question says it is their usual medicine; or an overdose above 0.8 on its own; or certain words of self-harm caught by code). A danger word beside "never call me" counts as danger. The number is shown even if they hang up before the answer. Danger words that may be harmless go to Prism before anything else is done: an accident ("sabzi kaatte hue haath kaat liya"), the day's medicines ("aaj ki saari dawaiyan kha li"), a story or a relative ("hero ne zeher kha liya"), a joke ("chai ke bina zinda nahi rahungi"). With no model to ask they count as distress. Code acts by itself on "stop", "never call", "ruko" and "who are you?" only when nothing but filler is said beside them; otherwise Prism hears the sentence first -> drop the book, say something kind, mention Tele-MANAS on 14416, end. No pushing, no note.
 
 Understanding: first plain-code checks for stop / never call / self-harm words (English, Roman, Devanagari), then one
-Prism request with an intent `choice` and two `noul`s: distress, and ordinary medicine. For fiction a third asks if the answer is something the story keeps secret until later (above 0.6 she says "we have not read that yet" and the chat model is not asked). While the chat model answers a question, Prism is asked beside it whether the pages read so far hold the answer: under 0.4 she says it is still to come. When the top probability is under 0.45, ask again
-in simpler words once, then take the safest path (never push on a guess). Times go through `parseWhen` first, then `chatJson`, and the result is
+Prism request with an intent `choice`, a medicine `choice` (usual, overdose, none) and yes/no questions: distress, no more calls, ending this call, a time named, and after a pause whether they only say they are back. The intent option `who` is answered with the truth: Adhoori, an AI reading friend. For fiction one more asks if the answer is something the story keeps secret until later (above 0.6 she says "we have not read that yet" and the chat model is not asked). While the chat model answers a question, Prism is asked beside it whether the pages read so far hold the answer: under 0.4 she says it is still to come. When the top probability is under 0.45, ask again
+in simpler words once, then take the safest path (never push on a guess). Times go through `parseWhen` first. If that finds none, `chatJson` puts the reply into English and `parseWhen` reads that; such a time is offered back and only promised after a yes. The result is
 checked by code.
 
 `lines.js` also exports `isRomanHindi(text)`: true when Latin-letter text is clearly Hindi (hai, ka, ke, nahi, liye…).
@@ -220,7 +221,7 @@ checked by code.
 `lines.js` holds hand-written lines for `hinglish`, `hi-IN` and `en-IN`, and the excuse principles in our own words
 (general objection-handling ideas; do not quote or name any sales author). Hindi words are written in Devanagari and
 English words in Latin letters, because Bulbul speaks best that way. For other languages, translate the
-English line with `sarvam.translate`, cached in memory; on failure use English.
+English line with `sarvam.translate`, cached in memory except lines that hold the reader's reason or come from an uploaded book; on failure use English.
 Every model call has a hand-written fallback, so a slow or failed model never breaks the call.
 
 ## D. Demo books
@@ -247,26 +248,30 @@ Every id is checked against the cookie's owner. Errors: `{ error: "plain words, 
 | POST `/api/books/start` | `{ bookId, chapter, reasonKind, reasonText }` | `{ userBook, suggestion: { chapter, title } \| null }` |
 | POST `/api/books/upload` | `multipart/form-data`: `file` (repeat), `title`, `author`, `kind`, `startPage`, `language` | `{ bookId, title, chapters:[{title}], missing:[page] }` |
 | POST `/api/userbooks/:id/activate` | | `{ ok }` |
-| PATCH `/api/userbooks/:id` | `{ chapter }` or `{ status:'dropped'\|'reading' }` | `{ userBook }` |
+| PATCH `/api/userbooks/:id` | `{ chapter, para? }` or `{ status:'dropped'\|'reading' }` | `{ userBook }`. A chapter also makes this the active book, and going back to where the last bit began takes that bit out of the counts |
 | GET `/api/userbooks/:id/bit` | | `{ bit, image, hook, progress, tryThis, askThis }` or `{ finished:true, partial }` |
 | POST `/api/userbooks/:id/finish` | `{ to: Position, seconds }` | `{ progress, tryThis, askThis, endsChapter, endsBook, bitWords, partial }` |
 | POST `/api/userbooks/:id/note` | `{ kind, text }` | `{ note }` |
-| GET `/api/userbooks/:id/listen?chunk=n` | | mp3 of chunk n of the current bit; header `x-chunks` = total |
+| GET `/api/userbooks/:id/listen?at=c.a.b&chunk=n` | | AAC audio of chunk n of paragraphs a up to b of chapter c, or of the current bit without `at`; header `x-chunks` = total |
 | GET `/api/memory` | | `{ notes:[Note + {bookTitle}], stats: { bitsRead, wordsRead, callsAnswered, callsThatLedToReading, usualTime } }` |
 | DELETE `/api/memory/:noteId` | | `{ ok }` |
 | POST `/api/calls/now` | `{ userBookId }` | `{ call }` |
-| GET `/api/ring` | | `{ call: null \| { id, kind, title, author, image, line } }` |
+| GET `/api/ring` | | `{ call: null \| { id, kind, title, author, image, line, lang } }` |
 | POST `/api/calls/:id/answer` | | `CallTurn` |
 | POST `/api/calls/:id/decline` | `{ again: minutes \| null }` | `{ ok, nextCallAt }` |
-| POST `/api/calls/:id/turn` | JSON `{ text }`, `{ event, chunk }`, or raw `audio/wav` up to 1.5 MB | `CallTurn` |
+| POST `/api/calls/:id/turn?n=1&late=1` | JSON `{ text }`, `{ event, chunk }`, or raw `audio/wav` up to 1.5 MB | `CallTurn` |
 | POST `/api/calls/:id/hangup` | | `{ ok }` |
-| GET `/api/calls/:id/audio/:n` | | mp3 stream of say number n |
+| GET `/api/calls/:id/audio/:n` | | AAC stream of say number n. Edge keeps an MP3 stream silent until about 1 MB has loaded |
 | POST `/api/push` | a browser `PushSubscription` | `{ ok }` |
 
 `CallTurn = { heard: string|null, says:[{ n, text, voice, chunk }], expects, ended, helpline: boolean, next: ms|null, resume: boolean }`.
 `helpline` is true when they sounded in danger: the end screen then shows Tele-MANAS and a "Call 14416" button. A reason or a note with certain words of self-harm is
 not saved and is answered with the same number.
-`n` counts says across the whole call. Empty speech while a chunk is playing returns `resume: true` and no says.
+`n` counts says across the whole call. Empty speech while a chunk is playing returns `resume: true` and no says, and so does her own voice picked up by the microphone.
+In the address of a turn, `n` numbers the turns of this page: the same `n` again returns the same answer, so a lost answer can be asked for again.
+`n` counts the page's turns from a random start, because two pages may be in one call. The same `n` gets the same answer again, also the goodbye, for ten minutes.
+`late=1` marks spoken words that began before her last reply was heard. They count as more of the last answer, unless they are a stop, "never call me", a pause, a question, a wish for a call or a sign of danger, or she had just asked if they are there.
+Words of her own that the microphone picks up are taken out first. What the reader said over them still counts.
 
 - Database: `node:sqlite` file in `DATA_DIR`, WAL. Uploaded books are private to their owner.
 - Scheduler ticks every 15 s: creates due calls with `nextCall`, rings them, marks a ring missed after 45 s, applies `afterIgnored`, `adaptBitWords('missed')` once per missed day, schedules the reminder. Survives a restart.
@@ -277,14 +282,16 @@ not saved and is answered with the same number.
 - Uploads: 25 MB each and 30 MB at once in memory (then 429), at most 59 form parts with a plain boundary, as browsers send it, at least 32 KB (or 1/45 of the size) every 20 seconds, 15 minutes in all.
 - Push: Web Push with no payload and a VAPID signature made with `node:crypto`; keys are generated once and kept in the database. Remove a subscription on 404/410. Only accept `https` endpoints on known push hosts.
 - "Led to reading" = a bit finished on the call or within 10 minutes after it.
-- Limits: body sizes, 200 new readers per hour per IP, 12 calls and 5 uploads per reader per day, no reader may use more than a quarter of the daily spend cap, 60 requests a minute per reader on paid routes, and no new paid work once `DAILY_SPEND_CAP_INR` is reached (HTTP 503, plain words).
+- Limits: body sizes, 200 new readers per hour per IP, 12 calls and 5 uploads per reader per day, no reader may use more than a quarter of the daily spend cap, 60 requests a minute per reader on paid routes, 300 requests a minute per reader on all routes, 200 notes a day per reader, 30 uploads a day and at most half of the spend cap per address (counted in memory), and no new paid work once `DAILY_SPEND_CAP_INR` is reached (HTTP 503, plain words). With `TRUST_PROXY=1` the address is the header the host writes itself (Fly, Render, Railway), else the last `x-forwarded-for` entry.
 - Strict Content-Security-Policy (self, Google Fonts for styles and fonts), `nosniff`, `frame-ancestors 'none'`, `Permissions-Policy: microphone=(self)`.
 - Reader notes and transcripts are never logged. Audio is never stored. Transcript lines live only in the call's state and are erased when it ends.
 - `test/dev-fake.js` starts the fake Sarvam and the server together on port 3000 with a temporary database.
 
 ## F and G. Screens
 
-Calm, fast and plain. `tokens.css` holds every colour. Mobile first (people read on phones), good on desktop.
+The look of isocodelabs.com: one painted sky behind every screen (`.world`), quiet glass panels, black Anton headlines, one marigold that
+marks the next tap. Long text sits on a plain sheet, not on glass. `tokens.css` holds every colour, day and night. Mobile first (people
+read on phones), good on desktop. Nothing moves except the open book on the first screen and the ring.
 No innerHTML with data: use `textContent`.
 
 F owns the page shell and calls G like this:
@@ -292,9 +299,11 @@ F owns the page shell and calls G like this:
 ```js
 import { initCalls, startCallNow } from './call-ui.js';
 initCalls({ onChange: () => refresh() });      // starts listening for rings; calls onChange when a call ends
-startCallNow(userBookId);                      // "Talk about it" / "Call me now"
+startCallNow(userBookId);                      // "Call me now"
 ```
 
 G owns everything inside `<div id="call-root"></div>` and prefixes every class with `call-`.
 
-Screens (F): **Start** (pick a book or add your own, where you stopped, why you started), **Today** (the bit to read, the one primary action), **Memory** ("What I remember about you"), **Plan** (Read, ReadSure, ReadSure+, call time, language, notifications, delete everything).
+Screens (F): **Start** (one question a screen, one tap an answer: which book, where you stopped, why you started unless it is a story, shall I
+call you), then three places in the menu: **Read** (the next bit), **Calls** (next call, "Call me now", notifications, plan, time, language) and
+**Books** (yours, adding one, "What I remember about you", your numbers, delete everything). A book that is already open carries on from its place.
