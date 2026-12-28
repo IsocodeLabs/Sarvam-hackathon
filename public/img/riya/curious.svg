@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Riya, your curious reading friend">
+  <circle cx="60" cy="60" r="56" fill="#fef3c7" stroke="#c2410c" stroke-width="4"/>
+  <path d="M28 66c0-24 14-40 32-40s32 16 32 40v10c-8-4-16-6-32-6s-24 2-32 6z" fill="#2d1f16"/>
+  <ellipse cx="60" cy="64" rx="24" ry="26" fill="#e8b892"/>
+  <path d="M36 56c4-14 14-20 28-20 10 0 18 5 22 14-8-6-18-8-28-6-10 2-17 6-22 12z" fill="#2d1f16"/>
+  <circle cx="51" cy="62" r="3" fill="#1b130b"/>
+  <circle cx="69" cy="62" r="3" fill="#1b130b"/>
+  <circle cx="51" cy="62" r="9" fill="none" stroke="#c2410c" stroke-width="2.5"/>
+  <circle cx="69" cy="62" r="9" fill="none" stroke="#c2410c" stroke-width="2.5"/>
+  <line x1="60" y1="62" x2="60" y2="62" stroke="#c2410c" stroke-width="2.5"/>
+  <path d="M52 76c4 4 12 4 16 0" fill="none" stroke="#7c2d12" stroke-width="3" stroke-linecap="round"/>
+  <path d="M38 106c4-14 12-18 22-18s18 4 22 18z" fill="#c2410c"/>
+  <circle cx="96" cy="28" r="11" fill="#c2410c"/>
+  <text x="96" y="33" text-anchor="middle" fill="#fff" font-family="sans-serif" font-weight="700" font-size="14">?</text>
+</svg>

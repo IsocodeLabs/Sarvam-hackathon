@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Riya reading a book">
+  <circle cx="60" cy="60" r="56" fill="#e0f2fe" stroke="#1e3a5f" stroke-width="4"/>
+  <path d="M28 64c0-24 14-40 32-40s32 16 32 40v12H28z" fill="#2d1f16"/>
+  <ellipse cx="60" cy="62" rx="24" ry="25" fill="#e8b892"/>
+  <path d="M36 54c4-14 14-20 28-20 10 0 18 5 22 14-8-6-18-8-28-6-10 2-17 6-22 12z" fill="#2d1f16"/>
+  <path d="M47 61q4 4 8 0M65 61q4 4 8 0" fill="none" stroke="#1b130b" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="51" cy="61" r="9" fill="none" stroke="#c2410c" stroke-width="2.5"/>
+  <circle cx="69" cy="61" r="9" fill="none" stroke="#c2410c" stroke-width="2.5"/>
+  <path d="M54 73q6 4 12 0" fill="none" stroke="#7c2d12" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M30 88l30 8 30-8v22l-30 6-30-6z" fill="#faf7f1" stroke="#141210" stroke-width="2.5"/>
+  <line x1="60" y1="96" x2="60" y2="116" stroke="#c2410c" stroke-width="3"/>
+</svg>

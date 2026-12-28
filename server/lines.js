@@ -5,61 +5,61 @@ export const LINES = {
 
   greet_session: {
     hinglish: [
-      'Hi! अधूरी बोल रही हूँ। तुम्हारी book, {title}, wait कर रही है। 3 minute हैं?',
-      'Hello, मैं अधूरी! सोचा {title} को थोड़ा आगे बढ़ाएँ। अभी 3 minute free हो?',
-      'अरे सुनो, अधूरी बोल रही हूँ। {title} तुम्हारे बारे में पूछ रही थी। 3 minute हैं?',
+      'Hi! मैं रिया, अधूरी से बोल रही हूँ। तुम्हारी book, {title}, wait कर रही है। 3 minute हैं?',
+      'Hello, मैं रिया! अधूरी से call कर रही हूँ — सोचा {title} को थोड़ा आगे बढ़ाएँ। अभी 3 minute free हो?',
+      'अरे सुनो, रिया बोल रही हूँ अधूरी से। {title} तुम्हारे बारे में पूछ रही थी। 3 minute हैं?',
     ],
     'hi-IN': [
-      'नमस्ते! अधूरी बोल रही हूँ। तुम्हारी किताब, {title}, इंतज़ार कर रही है। तीन मिनट हैं?',
-      'हैलो, मैं अधूरी! सोचा {title} को थोड़ा आगे बढ़ाएँ। अभी तीन मिनट मिलेंगे?',
-      'अरे सुनो, अधूरी बोल रही हूँ। {title} तुम्हारे बारे में पूछ रही थी। तीन मिनट हैं?',
+      'नमस्ते! मैं रिया, अधूरी से बोल रही हूँ। तुम्हारी किताब, {title}, इंतज़ार कर रही है। तीन मिनट हैं?',
+      'हैलो, मैं रिया, अधूरी से! सोचा {title} को थोड़ा आगे बढ़ाएँ। अभी तीन मिनट मिलेंगे?',
+      'अरे सुनो, रिया बोल रही हूँ अधूरी से। {title} तुम्हारे बारे में पूछ रही थी। तीन मिनट हैं?',
     ],
     'en-IN': [
-      "Hi! It's Adhoori. Your book, {title}, is waiting for you. Free for 3 minutes?",
-      'Hello, Adhoori here! I thought we could take {title} a little further. Got 3 minutes?',
-      "Hey, it's Adhoori. {title} has been asking about you. Do you have 3 minutes?",
+      "Hi! It's Riya from Adhoori. Your book, {title}, is waiting for you. Free for 3 minutes?",
+      'Hello, Riya from Adhoori here! I thought we could take {title} a little further. Got 3 minutes?',
+      "Hey, it's Riya from Adhoori. {title} has been asking about you. Do you have 3 minutes?",
     ],
   },
   greet_reminder: {
     hinglish: [
-      'फिर से मैं, अधूरी! पहले बात नहीं हो पाई। {title} के लिए अब 3 minute हैं?',
-      'Hello, अधूरी again! बस एक बार और पूछ रही हूँ। {title} के लिए अभी 3 minute हैं?',
+      'फिर से मैं, रिया, अधूरी से! पहले बात नहीं हो पाई। {title} के लिए अब 3 minute हैं?',
+      'Hello, रिया again, अधूरी से! बस एक बार और पूछ रही हूँ। {title} के लिए अभी 3 minute हैं?',
     ],
     'hi-IN': [
-      'फिर से मैं, अधूरी! पहले बात नहीं हो पाई। {title} के लिए अब तीन मिनट हैं?',
-      'हैलो, अधूरी फिर से! बस एक बार और पूछ रही हूँ। {title} के लिए अभी तीन मिनट हैं?',
+      'फिर से मैं, रिया, अधूरी से! पहले बात नहीं हो पाई। {title} के लिए अब तीन मिनट हैं?',
+      'हैलो, रिया फिर से, अधूरी से! बस एक बार और पूछ रही हूँ। {title} के लिए अभी तीन मिनट हैं?',
     ],
     'en-IN': [
-      "It's me again, Adhoori! We missed each other earlier. Do you have 3 minutes for {title} now?",
-      "Hello, Adhoori once more. Just one last try for today. Free for 3 minutes of {title}?",
+      "It's Riya from Adhoori again! We missed each other earlier. Do you have 3 minutes for {title} now?",
+      "Hello, Riya from Adhoori once more. Just one last try for today. Free for 3 minutes of {title}?",
     ],
   },
   greet_promise: {
     hinglish: [
-      'Hi, अधूरी बोल रही हूँ। तुमने इसी time call करने को बोला था, तो मैं आ गई। {title} के लिए 3 minute हैं?',
-      'देखो, time पर आ गई, अधूरी! तुमने ही कहा था अभी call करना। {title} के 3 minute हो जाएँ?',
+      'Hi, रिया बोल रही हूँ अधूरी से। तुमने इसी time call करने को बोला था, तो मैं आ गई। {title} के लिए 3 minute हैं?',
+      'देखो, time पर आ गई रिया, अधूरी से! तुमने ही कहा था अभी call करना। {title} के 3 minute हो जाएँ?',
     ],
     'hi-IN': [
-      'नमस्ते, अधूरी बोल रही हूँ। तुमने इसी समय फ़ोन करने को कहा था, तो मैं आ गई। {title} के लिए तीन मिनट हैं?',
-      'देखो, समय पर आ गई, अधूरी! तुमने ही कहा था अभी फ़ोन करना। {title} के तीन मिनट हो जाएँ?',
+      'नमस्ते, रिया बोल रही हूँ अधूरी से। तुमने इसी समय फ़ोन करने को कहा था, तो मैं आ गई। {title} के लिए तीन मिनट हैं?',
+      'देखो, समय पर आ गई रिया, अधूरी से! तुमने ही कहा था अभी फ़ोन करना। {title} के तीन मिनट हो जाएँ?',
     ],
     'en-IN': [
-      "Hi, it's Adhoori. You asked me to call at this time, so here I am. Free for 3 minutes of {title}?",
-      'Right on time, Adhoori here! You asked me to call now. Shall we do 3 minutes of {title}?',
+      "Hi, it's Riya from Adhoori. You asked me to call at this time, so here I am. Free for 3 minutes of {title}?",
+      'Right on time, Riya from Adhoori here! You asked me to call now. Shall we do 3 minutes of {title}?',
     ],
   },
   greet_now: {
     hinglish: [
-      'Hi, अधूरी बोल रही हूँ! अच्छा किया जो बुला लिया। {title} के लिए 3 minute हैं?',
-      'लो, आ गई मैं, अधूरी! {title} खुली रखी है। 3 minute हैं?',
+      'Hi, रिया बोल रही हूँ अधूरी से! अच्छा किया जो बुला लिया। {title} के लिए 3 minute हैं?',
+      'लो, आ गई मैं रिया, अधूरी से! {title} खुली रखी है। 3 minute हैं?',
     ],
     'hi-IN': [
-      'हैलो, अधूरी बोल रही हूँ! अच्छा किया जो बुला लिया। {title} के लिए तीन मिनट हैं?',
-      'लो, आ गई मैं, अधूरी! {title} खुली रखी है। तीन मिनट हैं?',
+      'हैलो, रिया बोल रही हूँ अधूरी से! अच्छा किया जो बुला लिया। {title} के लिए तीन मिनट हैं?',
+      'लो, आ गई मैं रिया, अधूरी से! {title} खुली रखी है। तीन मिनट हैं?',
     ],
     'en-IN': [
-      "Hi, Adhoori here! I'm glad you called. Do you have 3 minutes for {title}?",
-      "Here I am, it's Adhoori! I have {title} open. Got 3 minutes?",
+      "Hi, Riya from Adhoori here! I'm glad you called. Do you have 3 minutes for {title}?",
+      "Here I am, it's Riya from Adhoori! I have {title} open. Got 3 minutes?",
     ],
   },
   greet_simple: {
@@ -68,22 +68,22 @@ export const LINES = {
     'en-IN': ['Do you have 3 minutes for the book now? Just say yes or no.'],
   },
   already_finished: {
-    hinglish: ['Hi, अधूरी बोल रही हूँ। {title} तो पूरी हो चुकी है! App में अगली book चुन लो, फिर मिलते हैं। Bye!'],
-    'hi-IN': ['नमस्ते, अधूरी बोल रही हूँ। {title} तो पूरी हो चुकी है! ऐप में अगली किताब चुन लो, फिर मिलते हैं। बाय!'],
-    'en-IN': ["Hi, it's Adhoori. You have already finished {title}! Pick your next book in the app and we'll talk. Bye!"],
+    hinglish: ['Hi, रिया बोल रही हूँ अधूरी से। {title} तो पूरी हो चुकी है! App में अगली book चुन लो, फिर मिलते हैं। Bye!'],
+    'hi-IN': ['नमस्ते, रिया बोल रही हूँ अधूरी से। {title} तो पूरी हो चुकी है! ऐप में अगली किताब चुन लो, फिर मिलते हैं। बाय!'],
+    'en-IN': ["Hi, it's Riya from Adhoori. You have already finished {title}! Pick your next book in the app and we'll talk. Bye!"],
   },
 
   // Only the pages they gave us are over, not the book.
   already_pages: {
-    hinglish: ['Hi, अधूरी बोल रही हूँ। {title} के जितने pages मेरे पास थे, सब हो गए! App में {pages} डाल दो, फिर मिलते हैं। Bye!'],
-    'hi-IN': ['नमस्ते, अधूरी बोल रही हूँ। {title} के जितने पन्ने मेरे पास थे, सब हो गए! ऐप में {pages} डाल दो, फिर मिलते हैं। बाय!'],
-    'en-IN': ["Hi, it's Adhoori. We've read all the pages I have of {title}! Add {pages} in the app and we'll talk. Bye!"],
+    hinglish: ['Hi, रिया बोल रही हूँ अधूरी से। {title} के जितने pages मेरे पास थे, सब हो गए! App में {pages} डाल दो, फिर मिलते हैं। Bye!'],
+    'hi-IN': ['नमस्ते, रिया बोल रही हूँ अधूरी से। {title} के जितने पन्ने मेरे पास थे, सब हो गए! ऐप में {pages} डाल दो, फिर मिलते हैं। बाय!'],
+    'en-IN': ["Hi, it's Riya from Adhoori. We've read all the pages I have of {title}! Add {pages} in the app and we'll talk. Bye!"],
   },
 
   who: {
-    hinglish: ['मैं अधूरी, तुम्हारी AI reading friend। जो book बीच में रुक गई, उसे साथ में आगे बढ़ाते हैं।'],
-    'hi-IN': ['मैं अधूरी, तुम्हारी AI दोस्त। जो किताब बीच में रुक गई, उसे साथ में आगे बढ़ाते हैं।'],
-    'en-IN': ["I'm Adhoori, your AI reading friend. I help you get back to the book you had put down."],
+    hinglish: ['मैं रिया, अधूरी से तुम्हारी AI reading friend। जो book बीच में रुक गई, उसे साथ में आगे बढ़ाते हैं।'],
+    'hi-IN': ['मैं रिया, अधूरी से तुम्हारी AI दोस्त। जो किताब बीच में रुक गई, उसे साथ में आगे बढ़ाते हैं।'],
+    'en-IN': ["I'm Riya from Adhoori, your AI reading friend. I help you finish the books you love."],
   },
 
   start_reason: {

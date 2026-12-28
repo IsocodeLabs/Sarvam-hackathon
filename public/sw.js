@@ -7,10 +7,10 @@ async function ring() {
     ({ call } = await (await fetch('/api/ring', { cache: 'no-store' })).json());
   } catch { /* offline: the plain line is enough to ring */ }
   // The server pushes again when a ring is missed, so this also replaces the ringing one.
-  if (call === null) return self.registration.showNotification('Your book called', { body: 'Open it to read, or to call back.', tag: 'ring' });
-  await self.registration.showNotification('Your book is calling', {
-    body: [call?.title, call?.line].filter(Boolean).join('\n') || 'Open the app to answer.',
-    icon: call?.image?.src ?? call?.image ?? undefined,
+  if (call === null) return self.registration.showNotification('Riya called from Adhoori', { body: 'Missed call — open Adhoori to see what Riya called for or call back.', tag: 'ring' });
+  await self.registration.showNotification('Riya is calling · Adhoori', {
+    body: [call?.title, call?.reason, call?.line].filter(Boolean).join('\n') || 'Open the app to answer.',
+    icon: call?.image?.src ?? call?.image ?? '/img/riya/ringing.svg',
     tag: 'ring', renotify: true, requireInteraction: true, vibrate: [400, 200, 400],
   });
 }

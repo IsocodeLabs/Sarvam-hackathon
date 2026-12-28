@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Riya is calling">
+  <circle cx="60" cy="60" r="56" fill="#1b2a3f" stroke="#f4b23e" stroke-width="4"/>
+  <path d="M28 66c0-24 14-40 32-40s32 16 32 40v12H28z" fill="#2d1f16"/>
+  <ellipse cx="60" cy="64" rx="24" ry="26" fill="#e8b892"/>
+  <path d="M36 56c4-14 14-20 28-20 10 0 18 5 22 14-8-6-18-8-28-6-10 2-17 6-22 12z" fill="#2d1f16"/>
+  <circle cx="51" cy="62" r="3" fill="#1b130b"/>
+  <circle cx="69" cy="62" r="3" fill="#1b130b"/>
+  <circle cx="51" cy="62" r="9" fill="none" stroke="#f4b23e" stroke-width="2.5"/>
+  <circle cx="69" cy="62" r="9" fill="none" stroke="#f4b23e" stroke-width="2.5"/>
+  <path d="M51 75c5 5 13 5 18 0" fill="none" stroke="#7c2d12" stroke-width="3" stroke-linecap="round"/>
+  <path d="M38 106c4-14 12-18 22-18s18 4 22 18z" fill="#f4b23e"/>
+  <circle cx="96" cy="28" r="12" fill="#f4b23e"/>
+  <path d="M91 23l3 2-1 3c2 2 3 3 5 5l3-1 2 3-3 2c-5-1-10-6-11-11z" fill="#1b130b"/>
+</svg>

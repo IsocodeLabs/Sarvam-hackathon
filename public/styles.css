@@ -288,3 +288,23 @@ h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
 }
 @media (max-height: 760px) and (min-width: 1000px) { .side .chapter-art { aspect-ratio: 16 / 7; } }
 @media (prefers-reduced-motion: reduce) { .world > .open-book { animation: none !important; } .btn:active { transform: none; } }
+
+/* ---- Riya mascot, call logs, missed-call banner ---- */
+.riya-avatar { border-radius: 50%; flex: none; object-fit: cover; box-shadow: var(--e1); }
+.riya-avatar.sm { width: 42px; height: 42px; }
+.riya-avatar.lg { width: 64px; height: 64px; }
+.riya-hero { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 18px; max-width: 680px; margin-bottom: 18px; padding: 14px 18px; border-radius: var(--r-lg); }
+.riya-hero > div { flex: 1 1 220px; }
+.riya-line { font-weight: 500; margin-top: 2px; }
+.missed-banner { border-color: var(--error); }
+.nav a { position: relative; }
+.nav-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-pill); background: var(--error); color: var(--on-error); font-size: 0.7rem; font-weight: 700; line-height: 1; }
+.call-log { grid-column: 1 / -1; }
+.log-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.log-list { display: grid; gap: 10px; }
+.log-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r-md); background: var(--field); }
+.log-row.status-missed { border-color: var(--error); }
+.log-title { font-weight: 600; }
+.pill { display: inline-block; padding: 2px 8px; border-radius: var(--r-pill); font-size: 0.75rem; font-weight: 600; background: var(--line); color: var(--fg); }
+.pill-missed { background: var(--error); color: var(--on-error); }
+.pill-ended { background: var(--accent-soft); color: var(--accent-text); }

@@ -240,6 +240,10 @@ async function render(moveFocus = true) {
   for (const a of nav.querySelectorAll('a')) {
     if (a.getAttribute('href') === `#/${name}`) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
+    if (a.getAttribute('href') === '#/calls') {
+      a.querySelector('.nav-badge')?.remove();
+      if (me?.unseenMissed > 0) a.append(h('span', { class: 'nav-badge', 'aria-label': `${me.unseenMissed} missed` }, String(me.unseenMissed)));
+    }
   }
   const slow = setTimeout(() => {
     // Redrawing the same screen keeps the old one until the new one is ready.
@@ -320,13 +324,49 @@ async function carryOn({ id, status }) {
   go('read');
 }
 
+const riyaAvatar = (mood = 'curious', cls = '') => h('img', {
+  class: `riya-avatar ${cls}`.trim(),
+  src: `/img/riya/${mood}.svg`,
+  alt: `Riya (${mood})`,
+  width: 56, height: 56,
+});
+
+function missedBanner() {
+  const missed = me?.latestMissed;
+  if (!missed) return null;
+  const dismiss = async () => {
+    await api('/calls/log/seen', { method: 'POST', body: {} });
+    me.unseenMissed = 0;
+    me.latestMissed = null;
+    render(false);
+  };
+  return h('div', { class: 'notice glass missed-banner', role: 'status' },
+    riyaAvatar('ringing', 'sm'),
+    h('p', null,
+      h('strong', null, `Missed call from Riya — ${missed.bookTitle}. `),
+      `${missed.reason} (${when(missed.at)}).`),
+    h('div', { class: 'row-actions' },
+      !voiceOff() && button('Call Riya back', { class: 'btn primary', onclick: () => { dismiss(); callNow(missed.userBookId); } }),
+      button('Dismiss', { class: 'btn quiet', onclick: () => dismiss() })));
+}
+
 async function pickBook() {
   draft = {};
   const library = await api('/library');
+  const active = activeBook();
   return [h('section', { class: 'hero' },
+    missedBanner(),
     me.books.length > 0 && stepBack('books'),
-    h('h1', { tabindex: '-1' }, 'The book you stopped reading ', h('u', null, 'calls you back.')),
-    h('p', { class: 'lead' }, 'Pick one you gave up on. Get the next 3 minutes of it, read or read aloud to you.'),
+    h('div', { class: 'riya-hero glass' },
+      riyaAvatar('curious', 'lg'),
+      h('div', null,
+        h('p', { class: 'label' }, 'Meet Riya · Your AI reading friend'),
+        h('p', { class: 'riya-line' }, active
+          ? `Riya saved your spot in ${active.title}. Ready for 3 minutes?`
+          : 'Pick a book you paused — or start a brand-new one. Riya calls, recaps, and reads with you.')),
+      active && !voiceOff() && button('Call Riya now', { class: 'btn primary', onclick: () => callNow(active.id) }, icon('phone'))),
+    h('h1', { tabindex: '-1' }, 'Books you start, ', h('u', null, 'actually finished.')),
+    h('p', { class: 'lead' }, 'Start fresh or pick up where you stopped. Read or listen 3 minutes at a time with Riya.'),
     h('div', { class: 'shelf' },
       library.map((book) => {
         const mine = me.books.find(({ bookId, status }) => bookId === book.id && status !== 'finished');
@@ -938,18 +978,38 @@ async function calls() {
     },
   });
   const lang = langSelect({ onchange: () => save({ lang: lang.value }) });
+  const logData = await api('/calls/log').catch(() => ({ calls: [], unseenMissed: 0 }));
+  if (logData.unseenMissed > 0) {
+    api('/calls/log/seen', { method: 'POST', body: {} }).catch(() => {});
+    me.unseenMissed = 0;
+    me.latestMissed = null;
+  }
+  const statusLabel = { missed: 'Missed', ended: 'Answered', declined: 'Declined', cancelled: 'Cancelled', ringing: 'Ringing', scheduled: 'Scheduled', active: 'In call' };
+  const logSection = h('section', { class: 'panel glass call-log' },
+    h('div', { class: 'log-head' }, riyaAvatar('ringing', 'sm'), h('div', null, h('h2', null, 'Call history'), h('p', { class: 'soft' }, 'Every call and missed call from Riya, with why she called.'))),
+    logData.calls.length === 0
+      ? h('p', { class: 'soft' }, 'No calls yet. Tap "Call Riya now" to try your first call.')
+      : h('ul', { class: 'log-list' }, logData.calls.map((c) => h('li', { class: `log-row status-${c.status}` },
+        h('div', { class: 'log-main' },
+          h('p', { class: 'log-title' },
+            h('span', { class: `pill pill-${c.status}` }, statusLabel[c.status] ?? c.status),
+            ' ', c.bookTitle),
+          h('p', { class: 'soft' }, c.reason),
+          h('p', { class: 'meta' }, `${c.chapterTitle} · ${when(c.endedAt || c.rungAt || c.dueAt)}${c.led ? ' · Led to reading' : ''}`)),
+        !voiceOff() && c.status === 'missed' && button('Call back', { class: 'btn', onclick: () => callNow(c.userBookId) })))));
 
   return [h('div', { class: 'calls' },
     h('section', { class: 'next panel glass' },
-      h('p', { class: 'label' }, 'Next call'),
+      h('p', { class: 'label' }, 'Next call with Riya'),
       nextLine,
       voiceOff() && h('p', { class: 'soft' }, voiceOff()),
       !voiceOff() && (book?.status === 'reading'
-        ? button('Call me now', { class: 'btn primary wide', onclick: () => callNow(book.id) }, icon('phone'))
+        ? button('Call Riya now', { class: 'btn primary wide', onclick: () => callNow(book.id) }, icon('phone'))
         : link('Pick a book', '#/books', 'btn primary wide')),
       bell),
-    setting('Shall I call you?', plans),
-    setting('When and how', field('Call time', time, timeHint), field('We talk in', lang, 'The book is always read in its own language.')))];
+    setting('Shall Riya call you?', plans),
+    setting('When and how', field('Call time', time, timeHint), field('We talk in', lang, 'The book is always read in its own language.')),
+    logSection)];
 }
 
 let worker = null;

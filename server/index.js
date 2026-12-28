@@ -297,7 +297,17 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       const daysAway = row.lastReadAt && Math.round((Date.parse(today) - Date.parse(localParts(row.lastReadAt, user.tz).date)) / DAY);
       return { ...userBookOut(row), title: book.title, author: book.author, kind: book.kind, language: book.language, image: chapterOf(book, row.chapter).image, percent, minutesLeft, daysAway, partial: book.partial ?? null };
     });
-    return { user, books, nextCallAt: nextCallAt(db, userId, now()), dropNotice: user.dropNotice, voiceOff: voiceOff(user) };
+    const missedRow = db.get(`SELECT c.id, c.userBookId, c.kind, c.reason, c.rungAt, c.endedAt, ub.bookId, ub.chapter
+      FROM calls c JOIN userBooks ub ON ub.id = c.userBookId
+      WHERE c.userId = ? AND c.status = 'missed' AND c.seen = 0 ORDER BY coalesce(c.endedAt, c.rungAt) DESC LIMIT 1`, userId);
+    const unseenMissed = db.get("SELECT count(*) AS n FROM calls WHERE userId = ? AND status = 'missed' AND seen = 0", userId)?.n ?? 0;
+    const latestMissed = missedRow && {
+      id: missedRow.id, userBookId: missedRow.userBookId, bookTitle: db.cover(missedRow.bookId).title,
+      chapterTitle: chapterOf(db.cover(missedRow.bookId), missedRow.chapter).title,
+      reason: missedRow.reason || (missedRow.kind === 'reminder' ? 'Missed-call reminder from Riya' : missedRow.kind === 'promise' ? 'Callback you asked Riya for' : 'Daily reading call'),
+      at: missedRow.endedAt || missedRow.rungAt,
+    };
+    return { user, books, nextCallAt: nextCallAt(db, userId, now()), dropNotice: user.dropNotice, voiceOff: voiceOff(user), unseenMissed, latestMissed };
   }
 
   // --- reading ---
@@ -373,9 +383,10 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     const userBook = db.get('SELECT * FROM userBooks WHERE id = ?', call.userBookId);
     const book = db.book(userBook.bookId);
     const chapter = chapterOf(book, userBook.chapter);
-    const line = { promise: 'You asked me to call at this time.', reminder: 'Trying you once more. Free for 3 minutes?' }[call.kind] ?? chapter.hook;
+    const reason = call.reason || ({ promise: 'Callback you asked Riya for', reminder: 'Missed-call reminder from Riya', session: 'Scheduled daily reading call', discuss: 'Chapter discussion with Riya' }[call.kind] ?? 'Quick call with Riya');
+    const line = { promise: 'You asked Riya to call at this time.', reminder: 'Riya is trying once more. Free for 3 minutes?' }[call.kind] ?? chapter.hook;
     const { lang } = db.get('SELECT lang FROM users WHERE id = ?', call.userId);
-    return { id: call.id, kind: call.kind, title: book.title, author: book.author, image: chapter.image, line, lang, bookLang: book.language };
+    return { id: call.id, kind: call.kind, title: book.title, author: book.author, image: chapter.image, line, reason, lang, bookLang: book.language };
   }
 
   function contextOf(call) {
@@ -926,8 +937,30 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       return { ok: true };
     },
 
+    'GET /api/calls/log'({ user }) {
+      const items = db.all(`SELECT c.id, c.userBookId, c.kind, c.status, c.outcome, c.reason, c.dueAt, c.rungAt, c.answeredAt, c.endedAt, c.led, c.seen, ub.bookId, ub.chapter
+        FROM calls c JOIN userBooks ub ON ub.id = c.userBookId WHERE c.userId = ? ORDER BY coalesce(c.rungAt, c.dueAt) DESC LIMIT 50`, user.id)
+        .map(({ bookId, chapter, ...row }) => {
+          const cover = db.cover(bookId);
+          return {
+            ...row,
+            bookTitle: cover.title,
+            chapterTitle: chapterOf(cover, chapter).title,
+            reason: row.reason || ({ session: 'Scheduled daily reading call', reminder: 'Missed-call reminder from Riya', promise: 'Callback you asked Riya for', now: 'Quick call with Riya', discuss: 'Chapter discussion with Riya' }[row.kind] ?? 'Reading call with Riya'),
+          };
+        });
+      const unseenMissed = items.filter((i) => i.status === 'missed' && !i.seen).length;
+      return { calls: items, unseenMissed };
+    },
+
+    async 'POST /api/calls/log/seen'({ req, user }) {
+      await readJson(req);
+      db.run("UPDATE calls SET seen = 1 WHERE userId = ? AND status = 'missed' AND seen = 0", user.id);
+      return { ok: true };
+    },
+
     async 'POST /api/calls/now'({ req, user }) {
-      const { userBookId } = await readJson(req);
+      const { userBookId, reason: customReason = '' } = await readJson(req);
       need(typeof userBookId === 'string', 'Pick a book first.');
       const userBook = ownUserBook(user, userBookId);
       if (!nextBit(db.book(userBook.bookId), userBook, userBook.bitWords)) throw new HttpError(409, 'You have finished this book. Pick a chapter to read again first.');
@@ -938,12 +971,13 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         throw new HttpError(429, 'That is 12 calls today. We can talk again tomorrow, and reading still works.');
       }
       const id = randomUUID();
+      const reason = typeof customReason === 'string' && customReason.trim() ? customReason.trim().slice(0, 120) : 'Quick call with Riya';
       db.tx(() => {
         // One call at a time: a call left open in another tab, or one ringing now, gives way to this one.
         for (const other of db.all("SELECT id, status FROM calls WHERE userId = ? AND status IN ('ringing', 'active')", user.id)) {
           endCall(db, other.id, now(), { status: other.status === 'active' ? 'ended' : 'cancelled' });
         }
-        db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, rungAt) VALUES (?, ?, ?, 'now', 'ringing', ?, ?)", id, user.id, userBook.id, now(), now());
+        db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, rungAt, reason) VALUES (?, ?, ?, 'now', 'ringing', ?, ?, ?)", id, user.id, userBook.id, now(), now(), reason);
       });
       return { call: callOut(ownCall(user, id)) };
     },

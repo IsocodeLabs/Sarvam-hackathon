@@ -60,8 +60,8 @@ export function promiseCall(db, userId, userBookId, when, at) {
   cancelPromises(db, userId);
   // This book may just have been finished on the call. Then the next call is about one that is still open, if there is any.
   const open = db.get("SELECT id FROM userBooks WHERE userId = ? AND status = 'reading' ORDER BY id = ? DESC, id = ? DESC LIMIT 1", userId, userBookId, user.activeUserBookId);
-  db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt) VALUES (?, ?, ?, 'promise', 'scheduled', ?)",
-    randomUUID(), userId, open?.id ?? userBookId, clampToWindow(Math.max(when, at), user.tz));
+  db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, reason) VALUES (?, ?, ?, 'promise', 'scheduled', ?, ?)",
+    randomUUID(), userId, open?.id ?? userBookId, clampToWindow(Math.max(when, at), user.tz), 'Callback you asked Riya for');
 }
 
 export const cancelPromises = (db, userId) => db.run("DELETE FROM calls WHERE userId = ? AND status = 'scheduled'", userId);
@@ -129,8 +129,9 @@ export function tick(db, at, hasVoice) {
       if (!due || due.dueAt > at || !hasVoice(user)) return;
       if (due.id) db.run("UPDATE calls SET status = 'ringing', rungAt = ? WHERE id = ?", at, due.id);
       else {
-        db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, rungAt) VALUES (?, ?, ?, ?, 'ringing', ?, ?)",
-          randomUUID(), user.id, due.userBookId, due.kind, due.dueAt, at);
+        const reason = due.kind === 'reminder' ? 'Missed-call reminder from Riya' : 'Scheduled daily reading call';
+        db.run("INSERT INTO calls (id, userId, userBookId, kind, status, dueAt, rungAt, reason) VALUES (?, ?, ?, ?, 'ringing', ?, ?, ?)",
+          randomUUID(), user.id, due.userBookId, due.kind, due.dueAt, at, reason);
       }
       push.set(user.id, user);
     });
