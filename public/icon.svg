@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Adhoori">
+  <rect width="512" height="512" fill="#2952cc"/>
+  <!-- an open book: the left page is full, the right page stops half way -->
+  <path fill="#ffffff" d="M248 172c-34-24-78-34-136-34v212c58 0 102 10 136 34zM264 172c34-24 78-34 136-34v212c-58 0-102 10-136 34z"/>
+  <g fill="none" stroke="#2952cc" stroke-width="14" stroke-linecap="round">
+    <path d="M144 186c28 2 52 8 74 18M144 230c28 2 52 8 74 18M144 274c28 2 52 8 74 18M144 318c28 2 52 8 74 18"/>
+    <path d="M294 204c22-10 46-16 74-18M294 248c12-5 22-9 34-12"/>
+  </g>
+</svg>

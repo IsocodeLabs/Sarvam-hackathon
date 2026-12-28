@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800"><title>A red puppy bolts from the puppy-shaped gap in a man’s head, held by a leash</title>
+<rect x="0" y="0" width="1200" height="800" fill="#F4EFE6"/>
+<rect x="0" y="716" width="1200" height="84" fill="#8FA3B8"/>
+<path d="M1040,0H1200V716H1040Z" fill="#1E2430"/>
+<rect x="1080" y="90" width="74" height="100" fill="#E0A33B"/>
+<rect x="1080" y="270" width="74" height="100" fill="#E0A33B"/>
+<rect x="1080" y="450" width="74" height="100" fill="#8FA3B8"/>
+<path d="M92,800C150,740 140,700 118,640C70,520 80,300 330,280C480,276 556,340 566,430C570,452 612,500 624,530C628,546 600,552 590,556C596,574 598,584 588,592C598,604 594,618 582,622C588,668 560,690 500,684C452,680 446,730 470,800Z" fill="#1E2430"/>
+<g transform="translate(178 372) scale(1.02)"><g fill="#F4EFE6" stroke="#F4EFE6" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M40,78C60,44 170,54 214,40C232,54 232,110 206,124C150,136 60,136 40,112Z"/><path stroke="none" d="M196,64C196,20 232,-6 270,4C288,10 292,24 316,30C330,36 326,58 306,60C284,64 276,84 246,92Z"/><path fill="none" stroke-width="24" d="M56,100L20,140L-14,132M74,112L62,160L30,176M190,108L236,140L276,126M176,112L206,162L242,168"/><path fill="none" stroke-width="16" d="M46,84C10,70 -4,40 10,10"/></g></g>
+<g transform="translate(330 292) rotate(-7) scale(1.86)"><path d="M-66,-6C-70,-92 -36,-116 0,-116C36,-116 70,-92 66,2H-66Z" fill="#2952CC"/><rect x="-67" y="-30" width="134" height="34" fill="#C0362C"/><path d="M-104,-14C-60,-2 60,-2 104,-14C108,6 70,14 0,14C-70,14 -108,6 -104,-14Z" fill="#2952CC"/></g>
+<g transform="translate(640 470) scale(1.12)"><g fill="#C0362C" stroke="#C0362C" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M40,78C60,44 170,54 214,40C232,54 232,110 206,124C150,136 60,136 40,112Z"/><path stroke="none" d="M196,64C196,20 232,-6 270,4C288,10 292,24 316,30C330,36 326,58 306,60C284,64 276,84 246,92Z"/><path fill="none" stroke-width="24" d="M56,100L20,140L-14,132M74,112L62,160L30,176M190,108L236,140L276,126M176,112L206,162L242,168"/><path fill="none" stroke-width="16" d="M46,84C10,70 -4,40 10,10"/></g><path d="M232,10C206,8 190,34 194,70C214,74 236,50 244,22Z" fill="#1E2430"/><circle cx="276" cy="24" r="5" fill="#F4EFE6"/><circle cx="320" cy="40" r="9" fill="#1E2430"/><path d="M226,34C244,52 252,68 250,92" fill="none" stroke="#E0A33B" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/></g>
+<path d="M430,424C520,320 640,600 770,540C820,520 860,512 900,514" fill="none" stroke="#E0A33B" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M600,650H680M566,690H640" fill="none" stroke="#1E2430" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

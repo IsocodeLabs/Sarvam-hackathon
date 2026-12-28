@@ -1,0 +1,198 @@
+export const BIT_WORDS = { start: 450, min: 150, max: 900 };
+
+const PARA_WORDS = 180;
+const WORDS_PER_MINUTE = BIT_WORDS.start / 3;
+const LEFTOVER = 0.35;
+const FRONT_MATTER_WORDS = 50;
+
+export function countWords(text) {
+  return text.match(/\S+/g)?.length ?? 0;
+}
+
+const SENTENCE_END = /[।॥?!.…]["'”’)\]»]*$/;
+const ABBREVIATION = /^["'“‘(]*(?:Mr|Mrs|Ms|Dr|St|Prof|Rev|Capt|Col|Sr|Jr|No|vs|डॉ|\p{Lu})\.$/u;
+
+function endsSentence(word, next = '') {
+  const saidHe = /["'”’]$/.test(word) && /^\p{Ll}/u.test(next);   // “Really?” said he.
+  return SENTENCE_END.test(word) && !ABBREVIATION.test(word) && !saidHe;
+}
+
+function splitLong(para) {
+  const words = para.split(' ');
+  const parts = [];
+  let at = 0;
+  while (words.length - at > PARA_WORDS) {
+    let cut = PARA_WORDS;
+    while (cut && !endsSentence(words[at + cut - 1], words[at + cut])) cut--;
+    parts.push(words.slice(at, at += cut || PARA_WORDS).join(' '));
+  }
+  return [...parts, words.slice(at).join(' ')];
+}
+
+export function toParas(text) {
+  return text.replace(/\r\n?/g, '\n').split(/\n\s*\n/)
+    .map((block) => block.replace(/(?<=\p{L})-\n\s*(?=\p{Ll})/gu, '-').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .flatMap(splitLong);
+}
+
+const COUNT = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen'
+  + '|(?:twen|thir|for|fif)ty(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?'
+  + '|एक|दो|तीन|चार|पाँच|पांच|छह|छः|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस';
+const CHAPTER = new RegExp(`^(?:chapter|अध्याय)\\s+(?:\\d+|[०-९]+|[ivxlc]+|${COUNT})(?![\\p{L}\\p{M}\\p{N}])(.{0,90})$`, 'iu');
+const NUMERAL = /^((?:XL|L?X{0,3})(?:IX|IV|V?I{0,3}))(?:\.|[.:)]?\s+(\P{Ll}.{0,80}[^.,;]))?$/u;
+const ROMAN = { I: 1, V: 5, X: 10, L: 50 };
+
+// The name printed after "Chapter 4", '' if there is none, null if the line is prose such as "Chapter 4 explains why".
+function chapterName(line) {
+  const rest = CHAPTER.exec(line)?.[1];
+  if (rest === undefined) return null;
+  if (/^\s*[.:।—–-]/.test(rest)) return rest.replace(/^[\s.:।—–-]+/, '');
+  return /^(?:$|\s+\P{Ll}.*[^.,;?!।]$)/u.test(rest) ? rest.trim() : null;
+}
+
+function numeral(line) {
+  const [, digits, name = ''] = NUMERAL.exec(line) ?? [];
+  if (!digits) return null;
+  const n = [...digits].reduce((sum, d, i, all) => sum + (ROMAN[d] < ROMAN[all[i + 1]] ? -ROMAN[d] : ROMAN[d]), 0);
+  return { n, name };
+}
+
+const nextFilled = (lines, i) => {
+  do i++; while (i < lines.length && !lines[i]);
+  return i;
+};
+
+function findHeadings(lines) {
+  const opens = (i) => !lines[i - 1] || SENTENCE_END.test(lines[i - 1]) || chapterName(lines[i - 1]) !== null || numeral(lines[i - 1]);
+  const chapters = lines.flatMap((line, i) => {
+    const name = chapterName(line);
+    return name !== null && opens(i) ? [{ i, name }] : [];
+  });
+  if (chapters.length) return chapters;
+
+  // A lone "I" is often the word or a drop capital, so a numeral only counts as part of a run: the first I before a II.
+  const found = lines.flatMap((line, i) => {
+    const it = numeral(line);
+    return it && opens(i) && !/^\p{Ll}/u.test(lines[nextFilled(lines, i)] ?? '') ? [{ i, ...it }] : [];
+  }).filter(({ n }, k, all) => n !== 1 || all[k - 1]?.n !== 1);
+  let last = 0;
+  return found.filter(({ n }, k) => {
+    const keep = n === 1 ? last !== 1 && found[k + 1]?.n === 2 : !last || n === last + 1;
+    if (keep) last = n;
+    return keep;
+  });
+}
+
+// Project Gutenberg wraps its licence around the book. Older files also name who typed it, and say "End of Project Gutenberg's …".
+function withoutLicence(text) {
+  const book = text
+    .replace(/^[\s\S]*?\*\*\* ?START OF TH(?:E|IS) PROJECT GUTENBERG[^*]*\*\*\*(?:\s*Produced by [^\r\n]+(?:\r?\n[^\r\n]+)*)?/i, '')
+    .replace(/\*\*\* ?END OF TH(?:E|IS) PROJECT GUTENBERG[\s\S]*$/i, '').trimEnd();
+  return book.slice(0, -300) + book.slice(-300).replace(/End of (?:the )?Project Gutenberg[\s\S]*$/i, '');
+}
+
+export function textToChapters(text, fallbackTitle) {
+  const book = withoutLicence(text);
+  const lines = book.replace(/\r\n?/g, '\n').split('\n').map((line) => line.trim());
+  const headings = findHeadings(lines);
+  const starts = new Set(headings.map((h) => h.i));
+
+  const chapters = headings.map(({ i, name }, k) => {
+    let title = lines[i];
+    let from = i + 1;
+    const sub = nextFilled(lines, i);
+    if (!name && !starts.has(sub) && (!lines[sub + 1] || starts.has(sub + 1))
+      && /^[\p{Lu}\p{Lo}\p{N}].{0,80}(?<![.,;:?!।…"'”’—-])$/u.test(lines[sub] ?? '')) {
+      title = `${title.replace(/[\s.:]+$/, '')}: ${lines[sub]}`;
+      from = sub + 1;
+    }
+    return { title: title.replace(/\s+/g, ' '), paras: toParas(lines.slice(from, headings[k + 1]?.i).join('\n')) };
+  }).filter((c) => c.paras.length);   // a heading with nothing under it is a line of the contents page
+
+  if (!chapters.length) {
+    const all = toParas(book);
+    return all.length ? [{ title: fallbackTitle, paras: all }] : [];
+  }
+  const front = toParas(lines.slice(0, headings[0].i).join('\n'));
+  if (countWords(front.join(' ')) >= FRONT_MATTER_WORDS) chapters.unshift({ title: fallbackTitle, paras: front });
+  return chapters;
+}
+
+export function nextBit(book, position, targetWords) {
+  let { chapter, para } = position;
+  while (chapter < book.chapters.length && para >= book.chapters[chapter].paras.length) {
+    chapter++;
+    para = 0;
+  }
+  if (chapter >= book.chapters.length) return null;
+
+  const { title, paras } = book.chapters[chapter];
+  const sizes = paras.map(countWords);
+  let end = para + 1;
+  let words = sizes[para];
+  // Stop at whichever paragraph end lands closest to the target.
+  while (end < paras.length && Math.abs(words + sizes[end] - targetWords) <= targetWords - words) words += sizes[end++];
+  const left = sizes.slice(end).reduce((a, b) => a + b, 0);
+  if (left < targetWords * LEFTOVER) {
+    words += left;
+    end = paras.length;
+  }
+
+  const endsChapter = end === paras.length;
+  const following = book.chapters.findIndex((c, i) => i > chapter && c.paras.length);
+  const endsBook = endsChapter && following < 0;
+  return {
+    from: { chapter, para },
+    // After the last bit the chapter stays a real one, so book.chapters[to.chapter] is always safe.
+    to: endsChapter && !endsBook ? { chapter: following, para: 0 } : { chapter, para: end },
+    chapter, chapterTitle: title, paras: paras.slice(para, end), words, endsChapter, endsBook,
+  };
+}
+
+const parasBefore = (book, position) => book.chapters.flatMap((c, i) =>
+  i < position.chapter ? c.paras : i === position.chapter ? c.paras.slice(0, position.para) : []);
+
+const totalWords = (paras) => paras.reduce((sum, p) => sum + countWords(p), 0);
+
+export function progress(book, position) {
+  const total = totalWords(book.chapters.flatMap((c) => c.paras));
+  const wordsLeft = total - totalWords(parasBefore(book, position));
+  return {
+    percent: total ? Math.floor(100 * (total - wordsLeft) / total) : 100,
+    wordsLeft,
+    minutesLeft: Math.ceil(wordsLeft / WORDS_PER_MINUTE),
+  };
+}
+
+export function adaptBitWords({ bitWords, finishedStreak }, event) {
+  const streak = event === 'finished' ? finishedStreak + 1 : 0;
+  const factor = event === 'missed' ? 0.7 : streak >= 3 ? 1.2 : 1;
+  return {
+    bitWords: Math.min(BIT_WORDS.max, Math.max(BIT_WORDS.min, Math.round(bitWords * factor))),
+    finishedStreak: streak % 3,
+  };
+}
+
+export function lastRead(book, position, words) {
+  const all = parasBefore(book, position).join(' ').split(' ');
+  const cut = all.length - words;
+  if (cut <= 0) return all.join(' ');
+  // Start on a whole sentence when that costs less than half of what was asked for.
+  const whole = all.findIndex((w, i) => i >= cut && endsSentence(all[i - 1], w));
+  return all.slice(whole >= 0 && whole - cut < words / 2 ? whole : cut).join(' ');
+}
+
+export function chunkForSpeech(paras, maxChars = 1400) {
+  const chunks = [];
+  for (const para of paras) {
+    const last = chunks.at(-1);
+    if (last && last.text.length + 2 + para.length <= maxChars) {
+      last.text += `\n\n${para}`;
+      last.paraCount++;
+    } else {
+      chunks.push({ text: para, paraCount: 1 });
+    }
+  }
+  return chunks;
+}

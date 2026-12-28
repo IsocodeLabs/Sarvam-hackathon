@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800"><title>A clerk hunched in a dark box of eight hours, his back to sixteen open golden hours</title>
+<rect x="0" y="0" width="1200" height="800" fill="#F4EFE6"/>
+<rect x="400" y="0" width="800" height="652" fill="#E0A33B"/>
+<circle cx="930" cy="190" r="110" fill="#F4EFE6"/>
+<path d="M400,652C520,560 640,520 780,540C940,564 1060,500 1200,520V652Z" fill="#2952CC"/>
+<path d="M400,652H560C640,610 700,600 690,576C684,560 720,548 760,540C722,556 740,570 752,584C780,616 660,636 640,652Z" fill="#F4EFE6"/>
+<rect x="1054" y="400" width="22" height="130" fill="#1E2430"/>
+<circle cx="1064" cy="330" r="92" fill="#1E2430"/>
+<circle cx="1000" cy="384" r="56" fill="#1E2430"/>
+<circle cx="1126" cy="384" r="56" fill="#1E2430"/>
+<path d="M860,520H980M860,480H980M876,520V566M964,520V566" fill="none" stroke="#C0362C" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="0" y="0" width="400" height="652" fill="#1E2430"/>
+<path d="M400,250L470,226V672L400,652Z" fill="#C0362C"/>
+<circle cx="456" cy="460" r="8" fill="#E0A33B"/>
+<path d="M170,0V96" fill="none" stroke="#8FA3B8" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M170,150L30,440H310Z" fill="#E0A33B"/>
+<path d="M112,150C116,104 224,104 228,150Z" fill="#C0362C"/>
+<rect x="24" y="440" width="230" height="22" rx="4" fill="#F4EFE6"/>
+<path d="M48,462V640M226,462V640" fill="none" stroke="#F4EFE6" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M60,440V420H150V440Z" fill="#F4EFE6"/>
+<path d="M70,420V402H142V420Z" fill="#8FA3B8"/>
+<path d="M312,560V640M280,560H346M344,560V440" fill="none" stroke="#8FA3B8" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M304,532L206,540L200,630" fill="none" stroke="#2952CC" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M200,636L168,636" fill="none" stroke="#F4EFE6" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M340,556C352,440 316,366 262,372C232,380 250,470 268,556Z" fill="#2952CC"/>
+<path d="M270,404L214,440L162,424" fill="none" stroke="#1E2430" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="158" cy="424" r="15" fill="#E0A33B"/>
+<circle cx="232" cy="340" r="44" fill="#E0A33B"/>
+<path d="M194,334L176,354L198,358Z" fill="#E0A33B"/>
+<circle cx="212" cy="340" r="5" fill="#1E2430"/>
+<g transform="translate(236 314) rotate(-10) scale(.56)"><path d="M-66,-6C-70,-92 -36,-116 0,-116C36,-116 70,-92 66,2H-66Z" fill="#2952CC"/><rect x="-67" y="-30" width="134" height="34" fill="#C0362C"/><path d="M-104,-14C-60,-2 60,-2 104,-14C108,6 70,14 0,14C-70,14 -108,6 -104,-14Z" fill="#2952CC"/></g>
+<rect x="0" y="652" width="1200" height="148" fill="#F4EFE6"/>
+<rect x="0" y="672" width="397" height="128" fill="#1E2430"/>
+<rect x="403" y="672" width="797" height="128" fill="#E0A33B"/>
+<path d="M50,668v34M100,668v34M150,668v34M200,668v34M250,668v34M300,668v34M350,668v34M400,668v34M450,668v34M500,668v34M550,668v34M600,668v34M650,668v34M700,668v34M750,668v34M800,668v34M850,668v34M900,668v34M950,668v34M1000,668v34M1050,668v34M1100,668v34M1150,668v34" fill="none" stroke="#F4EFE6" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+<g font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="104" text-anchor="middle"><text x="200" y="786" fill="#F4EFE6">8</text><text x="800" y="786" fill="#1E2430">16</text></g>
+</svg>

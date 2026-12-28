@@ -1,0 +1,134 @@
+/* Ringing, the call and its summary. Phone first; two columns from 900px or on a phone held sideways. */
+.call-screen {
+  position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 400 16px/1.45 var(--font-ui); -webkit-text-size-adjust: 100%;
+}
+.call-screen::backdrop { background: var(--bg); }
+html:has(.call-screen[open]) { overflow: hidden; } /* or the page behind keeps its own scroll bar */
+.call-screen[open] { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.call-screen-ring[open] { grid-template-rows: auto minmax(0, 1fr); }
+.call-screen *, .call-screen *::before { box-sizing: border-box; }
+.call-screen [hidden] { display: none; }
+.call-screen :where(p, h2) { margin: 0; }
+
+.call-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- picture ---- */
+.call-picture { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; background: var(--surface-2); color: var(--text-3); }
+.call-picture img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: cover; object-position: 50% 30%; }
+.call-picture .call-icon { width: 40px; height: 40px; stroke-width: 1.25; }
+.call-screen-ring .call-picture { width: 100%; aspect-ratio: 3 / 2; max-height: 42dvh; border-bottom: 1px solid var(--border); }
+.call-screen-live .call-picture { position: absolute; top: max(16px, env(safe-area-inset-top)); left: 20px; width: 120px; height: 80px; border-radius: var(--r-card); }
+
+.call-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; width: 100%; max-width: 680px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 20px max(16px, env(safe-area-inset-bottom)); }
+
+/* ---- type ---- */
+.call-title { font: 600 24px/1.2 var(--font-ui); letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
+.call-title:focus { outline: none; } /* focused only so that screen readers start here */
+.call-author { font-size: 14px; color: var(--text-2); }
+.call-eyebrow { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 14px; font-weight: 500; color: var(--text-2); }
+.call-eyebrow .call-icon { color: var(--accent); animation: call-pulse 1.8s ease-in-out infinite; }
+@keyframes call-pulse { 50% { opacity: 0.25; } }
+
+/* ---- ringing and summary ---- */
+.call-screen-ring .call-side, .call-screen-done .call-side { gap: 24px; padding-top: 24px; overflow-y: auto; }
+.call-who { flex: 1; }
+.call-screen-done .call-who { display: flex; flex-direction: column; justify-content: center; }
+.call-who .call-author { margin-top: 4px; }
+.call-invite { max-width: 44ch; color: var(--text-2); }
+.call-who .call-invite { margin-top: 16px; }
+.call-screen-done .call-invite { margin-top: 8px; }
+.call-who .call-next { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 13px; font-weight: 500; color: var(--text-3); }
+.call-next-time { min-height: 24px; font-size: 16px; font-weight: 600; line-height: 24px; }
+.call-actions { display: grid; gap: 8px; }
+
+/* ---- buttons ---- */
+.call-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; margin: 0; padding: 0 16px;
+  border: 1px solid transparent; border-radius: var(--r-control); background: transparent; color: var(--text);
+  font: 500 16px/1.2 var(--font-ui); text-align: center; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+a.call-btn { text-decoration: none; }
+.call-btn:disabled { opacity: 0.45; cursor: default; }
+.call-btn-primary { background: var(--accent); color: var(--on-accent); }
+@media (hover: hover) { /* on touch a hover colour would stick after the tap */
+  .call-btn-primary:hover { background: var(--accent-hover); }
+  :is(.call-btn-secondary, .call-btn-control, .call-btn-chip, .call-btn-quiet):hover:not(:disabled) { background: var(--surface-2); }
+  .call-btn-end:hover { background: var(--surface); }
+}
+.call-btn-primary:active { background: var(--accent-press); }
+.call-btn-secondary, .call-btn-control, .call-btn-chip { border-color: var(--border-strong); background: var(--surface); }
+.call-btn-quiet { color: var(--text-2); }
+:is(.call-btn-secondary, .call-btn-control, .call-btn-chip, .call-btn-quiet):active:not(:disabled) { background: var(--surface-3); }
+.call-btn-chip { min-height: 44px; padding: 0 14px; border-radius: var(--r-pill); font-size: 14px; }
+.call-btn-control, .call-btn-end { flex-direction: column; gap: 6px; min-height: 64px; padding: 0 4px; font-size: 13px; }
+.call-btn-end { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.call-btn-end:active { background: var(--surface-3); }
+.call-btn-end .call-icon { transform: rotate(135deg); }
+.call-btn:focus-visible, .call-field:focus-visible, .call-main:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus); }
+
+/* ---- in a call ---- */
+.call-screen-live .call-side { overflow-y: auto; }
+.call-head { display: flex; flex-direction: column; justify-content: space-between; min-height: 80px; padding-left: 136px; }
+.call-book { min-width: 0; }
+.call-head :is(.call-title, .call-author) { overflow: hidden; }
+.call-head .call-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 16px; line-height: 20px; }
+.call-head .call-author { text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+.call-timer { font: 400 14px/20px var(--font-num); font-variant-numeric: tabular-nums; color: var(--text-2); }
+.call-now { margin: 16px 0 12px; }
+.call-state { font-size: 24px; font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; }
+.call-hint { min-height: 20px; margin-top: 4px; font-size: 14px; line-height: 20px; color: var(--text-2); }
+.call-main { position: relative; flex: 1; min-height: 96px; margin: 0 -20px; padding: 16px 20px; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--surface); }
+.call-main:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.call-line { max-width: 62ch; font-size: 16px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.call-line + .call-line { margin-top: 12px; }
+.call-line:last-child { color: var(--text); }
+.call-line-you { padding-left: 12px; border-left: 2px solid var(--border-strong); }
+.call-you { display: block; font-size: 12px; font-weight: 500; line-height: 16px; color: var(--text-3); }
+.call-line-note { color: var(--text); }
+.call-line-note .call-btn { display: flex; margin-top: 8px; }
+.call-page { max-width: 62ch; margin-top: 16px; font: 400 19px/1.65 var(--font-book); overflow-wrap: break-word; }
+.call-captions:empty + .call-page { margin-top: 0; }
+.call-page p + p { margin-top: 0.9em; }
+
+.call-type { padding-top: 12px; }
+.call-quick { display: flex; flex-wrap: wrap; gap: 8px; }
+.call-row { display: flex; gap: 8px; margin-top: 8px; }
+.call-screen .call-field { flex: 1; min-width: 0; height: 48px; margin: 0; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--r-control); background: var(--surface); color: var(--text); font: 400 16px/1.2 var(--font-ui); }
+.call-field::placeholder { color: var(--text-3); opacity: 1; }
+.call-field:hover { border-color: var(--text-3); }
+.call-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding-top: 12px; }
+
+/* ---- message after a choice ---- */
+.call-toast { position: fixed; left: 16px; right: 16px; bottom: calc(var(--nav-h, 0px) + env(safe-area-inset-bottom) + 12px); z-index: 50; box-sizing: border-box; max-width: 360px; margin: 0; padding: 12px 16px; border-radius: var(--r-card); background: var(--surface); color: var(--text); font: 500 14px/1.45 var(--font-ui); box-shadow: var(--shadow-pop); }
+.call-toast:empty { padding: 0; box-shadow: none; }
+
+@media (min-width: 768px) {
+  .call-toast { left: 24px; bottom: 24px; }
+}
+
+/* A phone held sideways and larger screens: the whole picture on the left. */
+@media (min-width: 900px), (min-width: 600px) and (max-height: 560px) {
+  .call-screen-ring[open], .call-screen-live[open] { grid-template: minmax(0, 1fr) / minmax(0, 5fr) minmax(0, 6fr); }
+  .call-screen .call-picture { position: static; width: 100%; height: 100%; max-height: none; aspect-ratio: auto; padding: 24px; border: 0; border-right: 1px solid var(--border); border-radius: 0; }
+  .call-picture img { height: auto; max-height: 100%; object-fit: contain; border-radius: var(--r-card); }
+  .call-head { min-height: 0; padding-left: 0; gap: 4px; }
+}
+
+@media (min-width: 900px) {
+  .call-screen .call-picture { padding: 48px; }
+  .call-side { padding: 40px 48px; }
+  .call-head { flex-direction: row; gap: 24px; }
+  .call-screen:is(.call-screen-ring, .call-screen-done) .call-side { max-width: 520px; justify-content: center; gap: 32px; padding-top: 40px; }
+  .call-screen-ring .call-who, .call-screen-done .call-who { flex: none; }
+  .call-screen-ring .call-title { font-size: 30px; }
+  .call-head .call-title { font-size: 20px; line-height: 24px; }
+  .call-now { margin: 32px 0 16px; }
+  .call-main { margin: 0; padding: 24px; border: 1px solid var(--border); border-radius: var(--r-card); }
+  .call-btn-control, .call-btn-end { flex-direction: row; gap: 8px; min-height: 48px; font-size: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-eyebrow .call-icon { animation: none; }
+}

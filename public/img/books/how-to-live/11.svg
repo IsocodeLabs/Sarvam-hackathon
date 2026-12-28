@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800"><title>A walker follows a winding road out of an open book to a small town on a hill</title>
+<rect x="0" y="0" width="1200" height="800" fill="#F4EFE6"/>
+<rect x="0" y="0" width="1200" height="800" fill="#2952CC"/>
+<circle cx="850" cy="240" r="180" fill="#E0A33B"/>
+<path d="M40,620L600,690L1160,620V760L600,800L40,760Z" fill="#C0362C"/>
+<path d="M70,600C240,540 460,570 600,650V770C460,710 240,690 70,730Z" fill="#F4EFE6"/>
+<path d="M600,770V650C640,560 690,470 760,380C800,330 900,330 940,380C1010,470 1080,560 1130,600V730C960,690 740,710 600,770Z" fill="#F4EFE6"/>
+<path d="M600,650V770" fill="none" stroke="#1E2430" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M120,622C230,590 380,600 500,644M120,660C200,638 300,640 400,658M120,698C180,684 250,680 320,686" fill="none" stroke="#1E2430" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M660,724C780,690 920,682 1080,700" fill="none" stroke="#1E2430" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M500,644C620,690 700,664 800,650C930,630 1010,600 960,560C900,520 760,560 760,510C760,462 880,480 880,440C880,420 850,410 850,380" fill="none" stroke="#E0A33B" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="764" y="312" width="44" height="60" fill="#F4EFE6"/><path d="M756,312L786,285.6L816,312Z" fill="#C0362C"/><rect x="780" y="328" width="12" height="18" fill="#1E2430"/>
+<rect x="906" y="320" width="44" height="56" fill="#F4EFE6"/><path d="M898,320L928,293.6L958,320Z" fill="#C0362C"/><rect x="922" y="336" width="12" height="18" fill="#1E2430"/>
+<rect x="812" y="264" width="40" height="92" fill="#F4EFE6"/><path d="M804,264L832,240L860,264Z" fill="#1E2430"/><rect x="826" y="280" width="12" height="18" fill="#1E2430"/>
+<rect x="860" y="290" width="52" height="66" fill="#F4EFE6"/><path d="M852,290L886,258.8L920,290Z" fill="#C0362C"/><rect x="880" y="306" width="12" height="18" fill="#1E2430"/>
+<path d="M830,264V210L860,222L830,234" fill="#C0362C"/>
+<g transform="translate(-150 -168) scale(1.28)"><path d="M560,640L548,676M560,640L580,674" fill="none" stroke="#1E2430" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><path d="M540,640C538,596 548,574 562,574C578,574 586,600 582,642Z" fill="#C0362C"/><circle cx="564" cy="552" r="17" fill="#E0A33B"/><g transform="translate(564 543) scale(.24)"><path d="M-66,-6C-70,-92 -36,-116 0,-116C36,-116 70,-92 66,2H-66Z" fill="#1E2430"/><rect x="-67" y="-30" width="134" height="34" fill="#C0362C"/><path d="M-104,-14C-60,-2 60,-2 104,-14C108,6 70,14 0,14C-70,14 -108,6 -104,-14Z" fill="#1E2430"/></g><path d="M566,592L596,616" fill="none" stroke="#1E2430" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><path d="M598,604L604,674" fill="none" stroke="#1E2430" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></g>
+</svg>
