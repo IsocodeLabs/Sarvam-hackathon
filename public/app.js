@@ -200,7 +200,6 @@ const voiceOff = () => (config.live ? me.voiceOff : 'Voice is off on this server
 
 const nextCallText = () => (voiceOff() ? 'No calls for now.'
   : me.nextCallAt && me.nextCallAt <= Date.now() ? 'I am about to call you.'
-  : me.nextCallAt && me.nextCallAt <= Date.now() ? 'I am about to call you.'
   : me.nextCallAt ? `I will call ${when(me.nextCallAt)}.`
   : me.user.plan === 'read' ? 'I will not call you.' : 'No call is planned right now.');
 
@@ -237,7 +236,7 @@ async function render(moveFocus = true) {
   leaving = null;
   if (moveFocus && toastBox.querySelector('button:not(.stays)')) closeToast(); // an Undo belongs to the screen it was made on
   let [name, step = ''] = location.hash.replace(/^#\/?/, '').split('/');
-  if (!Object.hasOwn(SCREENS, name)) name = 'read';
+  if (!Object.hasOwn(SCREENS, name)) name = 'start';
   for (const a of nav.querySelectorAll('a')) {
     if (a.getAttribute('href') === `#/${name}`) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -1129,5 +1128,5 @@ document.querySelector('.top').addEventListener('click', ({ target }) => {
   if (main.dataset.place && main.querySelector('.book-text')) scrollTo(0, 0);
   else render();
 });
-if (!location.hash) history.replaceState(null, '', '#/read'); // so that tapping Read there is a tap on the same place
+if (!location.hash) history.replaceState(null, '', '#/start'); // clicking Adhoori always returns home
 render(false);

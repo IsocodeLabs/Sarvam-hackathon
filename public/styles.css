@@ -159,6 +159,7 @@ input[type="radio"] { flex: none; width: 20px; height: 20px; margin: 2px 0 0; ac
 .step .lead { margin-top: -8px; }
 .form-line { min-height: 24px; font-size: 0.9375rem; }
 .form-error { color: var(--error); font-weight: 500; }
+.form-error:not(:empty) { padding: 10px 14px; border: 1px solid currentColor; border-radius: var(--r-md); background: var(--solid); }
 .or { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .or .field { flex: 1 1 9rem; }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 16px; }

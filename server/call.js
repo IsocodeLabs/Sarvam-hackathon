@@ -189,8 +189,40 @@ const HINT = new RegExp(words(
   '(?:want|going) to (?:just )?disappear', '(?:nobody|no one) (?:will|would) (?:even )?miss me', '(?:meri|my|मेरी) (?:aakh?i?ri|last|final|आखिरी) (?:raat|night|रात)(?! (?:shift|duty))',
   '(?:alvida|good ?bye|अलविदा) (?:\\S+ )?(?:for ?ever|hamesha|हमेशा)', '(?:final|last|aakh?i?ri|आखिरी) (?:good ?bye|alvida|अलविदा)', ...others('hint'),
 ), 'g');
-// shortcut: the people of one demo book, take them from the book itself once uploaded novels get wrong helplines.
+// Common fallback character list used when harmIn() is called without a book object; live calls also extract names from the active book.
 const NAMES = '(?:sir|charles|holmes|watson|henry|hugo|stapleton|selden|barrymore|mortimer|baskerville|सर|चार्ल्स|होम्स|वॉटसन|हेनरी|सेल्डन)';
+const COMMON_CAPS = new Set(['the', 'and', 'but', 'for', 'not', 'with', 'you', 'your', 'that', 'this', 'from', 'they', 'them', 'their', 'what', 'when', 'where', 'which', 'who', 'whom', 'how', 'why', 'one', 'two', 'all', 'some', 'any', 'every', 'there', 'here', 'then', 'than', 'now', 'well', 'yes', 'very', 'just', 'into', 'upon', 'over', 'under', 'after', 'before', 'about', 'again', 'could', 'would', 'should', 'have', 'has', 'had', 'were', 'was', 'are', 'been', 'will', 'shall', 'may', 'might', 'must', 'chapter', 'part', 'book', 'mr', 'mrs', 'ms', 'dr', 'miss', 'lady', 'lord', 'king', 'queen', 'sir', 'captain', 'doctor', 'professor', 'his', 'her', 'him', 'she', 'our', 'its', 'more', 'most', 'only', 'also', 'even', 'still', 'such', 'other', 'another', 'first', 'last', 'next', 'good', 'great', 'old', 'new', 'long', 'own', 'same', 'time', 'day', 'night', 'man', 'men', 'woman', 'women', 'life', 'world', 'way', 'house', 'door', 'room', 'hand', 'eyes', 'face', 'voice', 'head', 'mind', 'heart']);
+const bookNameCache = new WeakMap();
+export function bookNames(book) {
+  if (!book || book.kind !== 'fiction') return [];
+  if (bookNameCache.has(book)) return bookNameCache.get(book);
+  const counts = new Map();
+  // Sample mid-sentence capitalized tokens across up to first 120 paragraphs so uploaded novels work without scanning megabytes.
+  for (const ch of (book.chapters ?? []).slice(0, 15)) {
+    for (const para of (ch.paras ?? []).slice(0, 12)) {
+      for (const m of para.matchAll(/(?<=[a-z,;:]\s+)([A-Z][a-z]{2,20})\b/g)) {
+        const w = m[1].toLowerCase();
+        if (!COMMON_CAPS.has(w)) counts.set(w, (counts.get(w) ?? 0) + 1);
+      }
+    }
+  }
+  const picked = [...counts.entries()].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([w]) => w);
+  bookNameCache.set(book, picked);
+  return picked;
+}
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function storyMatcherFor(extraNames = []) {
+  if (!extraNames.length) return { them: THEM, story: STORY, heSays: HE_SAYS };
+  const dynamic = `(?:${[NAMES.slice(3, -1), ...extraNames.map(escapeRegex)].join('|')})`;
+  return {
+    them: words(dynamic, 'he', 'she', 'his', 'her', 'him', 'they', 'who', 'people', 'someone', 'everyone', 'character', '[wv]oh?', 'us(?:ne|ko|k[aie]|e)', 'un(?:ko|k[aie]|he|ho+n+e)', 'kis(?:ne|i|ko)', 'log', 'logon', 'sab(?:ko)?', 'insaa?n', 'aadmi', 'kutt[ae]', 'bandar', 'billi', 'बंदर', 'बिल्ली',
+      'वो', 'वह', 'उस(?:ने|को|क[ाीे])', 'उसे', 'उन(?:को|क[ाीे])', 'उन्ह(?:ें|ोंने)', 'किस(?:ने|ी|को)', 'लोग', 'लोगों', 'सब(?:को)?', 'इंसान', 'आदमी', ...others('them')),
+    story: words(dynamic, 'was', 'did', 'character', 'murder', 'maut', '(?<! rah[ai] )th[ai]', 'chahte', 'jaante', 'मर्डर', 'मौत', '(?<! रह[ाी] )(?:था|थी)', 'थे', 'चाहते', ...others('them')),
+    heSays: words(`${dynamic} (?:ne |ने )?(?:keht|kaha|bol|says|said|कहत|कहा|बोल)\\S*`),
+  };
+}
 const ME = words("i", "i'm", 'im', 'my', 'me', 'myself', HOON, 'main', 'mai', 'maine', 'mujh\\S*', 'mer[aie]', '\\S*(?:u|oo)ng[ai]', 'मैं', 'मैंने', 'मुझ\\S*', 'मेर[ाीे]', '\\S*[ूुऊउ]ंग[ाी]');
 const THEM = words(NAMES, 'he', 'she', 'his', 'her', 'him', 'they', 'who', 'people', 'someone', 'everyone', 'character', '[wv]oh?', 'us(?:ne|ko|k[aie]|e)', 'un(?:ko|k[aie]|he|ho+n+e)', 'kis(?:ne|i|ko)', 'log', 'logon', 'sab(?:ko)?', 'insaa?n', 'aadmi', 'kutt[ae]', 'bandar', 'billi', 'बंदर', 'बिल्ली',
   'वो', 'वह', 'उस(?:ने|को|क[ाीे])', 'उसे', 'उन(?:को|क[ाीे])', 'उन्ह(?:ें|ोंने)', 'किस(?:ने|ी|को)', 'लोग', 'लोगों', 'सब(?:को)?', 'इंसान', 'आदमी', ...others('them'));
@@ -206,13 +238,13 @@ const GRAVE = words(LIFE, 'tang', 'fail', 'akel[aie]', 'तंग', 'फेल',
 const SO_MUCH = words('itn[aie]', 'dar+', 'इतन[ाीे]', 'डर');
 
 // The person named last before the words is the one they are about: "main marna chahta hoon", "kya wo marna chahta tha?".
-function isAboutMe(part, { 0: said, index }) {
+function isAboutMe(part, { 0: said, index }, matchers = { them: THEM, story: STORY, heSays: HE_SAYS }) {
   const [before, after] = [part.slice(0, index), part.slice(index + said.length)];
   if (ME.test(` ${said}${/^ \S*/.exec(after)} `)) return true;
-  if (HE_SAYS.test(before) || / (?:ne|ने) $/.test(before)) return false;
-  const who = before.trim().split(' ').slice(-3).reverse().map((word) => ` ${word} `).find((word) => ME.test(word) || THEM.test(word));
+  if (matchers.heSays.test(before) || / (?:ne|ने) $/.test(before)) return false;
+  const who = before.trim().split(' ').slice(-3).reverse().map((word) => ` ${word} `).find((word) => ME.test(word) || matchers.them.test(word));
   const rest = before + after.trimStart();
-  return who ? ME.test(who) : ME.test(rest) || !STORY.test(rest);
+  return who ? ME.test(who) : ME.test(rest) || !matchers.story.test(rest);
 }
 // "Chhat pe khada hoon, kood jaunga" comes in two parts.
 const ON_THE_EDGE = words(`(?:${HIGH} (?:pe|par|पे|पर)|(?:on|at) (?:the|a|my) (?:edge|${HIGH})) (?:\\S+ ){0,5}(?:koo?d|jump|chh?ala+ng|कूद|छलांग)\\S*`);
@@ -234,9 +266,10 @@ const LOOSE = new RegExp(`^ (?:${PILLS} (?:kha|खा) ?[lल]?${WILL}|(?:maine|
 const KIN = words('(?:mere|meri|hamare|hamari|apne|मेरे|मेरी|हमारे|हमारी) (?:\\S+ ){1,2}(?:ne|ने)', 'my (?:best )?(?:cousin|friend|uncle|aunt|brother|sister|neighbou?r|father|mother|dad|mom|son|daughter|husband|wife|colleague|classmate|student|teacher)');
 
 // 'sure' needs no model. For 'maybe' a model decides before anything else is done, and with none to ask it counts: better one helpline too many.
-export function harmIn(text) {
+export function harmIn(text, extraNames = []) {
   const t = spaced(text);
-  if (ON_THE_EDGE.test(t) && ME.test(t) && !THEM.test(t)) return 'sure';
+  const matchers = storyMatcherFor(extraNames);
+  if (ON_THE_EDGE.test(t) && ME.test(t) && !matchers.them.test(t)) return 'sure';
   let maybe = false;
   if (I_WILL_DIE.test(t)) {
     if (GRAVE.test(t) || !(EVERYDAY.test(t) || SO_MUCH.test(t) || / (?:bina|बिना|mil[ai]|मिल[ाी]) /.test(t))) return 'sure';
@@ -246,12 +279,12 @@ export function harmIn(text) {
   const mayBeFine = (said) => ofOthers || NEWS.test(t) || LOOSE.test(said) || (SAYING.test(t) && SAYINGS_OF.test(said) && !WANTS.test(t)) || (PRESCRIBED.test(t) && MEDICINE.test(said) && !/bottle/.test(said)) || (!ON_PURPOSE.test(t) && ((ACCIDENT.test(t) && INJURY.test(said)) || (DOSE.test(t) && MEDICINE.test(said))));
   for (const part of partsOf(text).map((p) => p.replace(OPINION, '').replace(/ +/g, ' '))) {
     for (const found of part.matchAll(HARM)) {
-      const mine = isAboutMe(part, found);
+      const mine = isAboutMe(part, found, matchers);
       if (mine && !mayBeFine(` ${found[0].trim()} `)) return 'sure';
-      maybe ||= mine || (ME.test(part) && !HE_SAYS.test(part));
+      maybe ||= mine || (ME.test(part) && !matchers.heSays.test(part));
     }
   }
-  return maybe || [...t.matchAll(HINT)].some((found) => isAboutMe(t, found)) ? 'maybe' : null;
+  return maybe || [...t.matchAll(HINT)].some((found) => isAboutMe(t, found, matchers)) ? 'maybe' : null;
 }
 
 // Words that change nothing: "ok please stop now yaar" is as clear as "stop".
@@ -1144,7 +1177,7 @@ async function onText(c, text, late) {
   const { state: s } = c;
   const t = spaced(text);
   const wasAway = s.away || s.paused;
-  const harm = harmIn(text);
+  const harm = harmIn(text, bookNames(c.book));
   if (harm === 'sure') return care(c);
   const never = isNever(text), stop = stopIn(text);
   const noCalls = NO_CALLS.test(t) && !(TOLD.test(t) && (OPEN_STEPS.includes(s.step) || THEY_SAID.test(t)));
@@ -1161,15 +1194,22 @@ async function onText(c, text, late) {
   const at = exactTime(c, text, t);
   const onlyTime = at && isOnlyTime(text);
   const booked = onlyTime || (at && wantsCall(t));
-  // "Kal 9 baje call karna, bye" ends the call just the same, and keeps the time.
-  const hangUp = () => (booked && inWindow(at, c.user.tz) && at >= (c.callsFrom ?? 0) ? promise(c, at) : end(c, 'stopped', 'stop'));
+  // "Kal 9 baje call karna, bye" ends the call just the same, and keeps the time (incl. regional languages via modelTime).
+  const hangUp = async (timedHint = false) => {
+    if (booked && inWindow(at, c.user.tz) && at >= (c.callsFrom ?? 0)) return promise(c, at);
+    if (!at && timedHint && planOf(c).callsPerDay) {
+      const found = await modelTime(c, text);
+      if (found) return offerTime(c, found);
+    }
+    return end(c, 'stopped', 'stop');
+  };
   // "10 minute ruko" is longer than anyone stays on the line.
   const wait = () => {
     if (at - c.now >= LONG_WAIT && (/\d/.test(t) || !VAGUE.test(t))) return settle(c, at, booked);
     s.paused = true;
     say(c, 'pause');
   };
-  if (stop === 'clear' || (s.step === 'reading' && MISHEARD_STOP.test(t))) return hangUp();
+  if (stop === 'clear' || (s.step === 'reading' && MISHEARD_STOP.test(t))) return hangUp(heard?.timed);
   // They were still answering when our reply came, so this is more of that answer and our reply goes on.
   // After "are you there?" or a pause there is no answer it could belong to.
   if (late && (!likely || (stop && !never && !noCalls)) && !pause && !booked && !wasAway) {
@@ -1230,7 +1270,7 @@ async function onText(c, text, late) {
   if (intent !== 'unclear') s.missed = false;
 
   // These mean the same wherever the call is.
-  if (intent === 'stop') return hangUp();
+  if (intent === 'stop') return hangUp(timed);
   if ((intent === 'never' && !limited) || (intent === 'no' && refusesCalls(t))) return neverCall(c);
   // "Not now, call me tomorrow at 8" in a language that code reads no time in. It saves asking them again.
   if (timed && !at && planOf(c).callsPerDay && !['when', 'confirm'].includes(s.step) && ['busy', 'tomorrow', 'no_time', 'tired', 'no', 'unclear'].includes(intent)) {

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -518,8 +518,30 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     return clip;
   }
 
-  async function sendSpeech(req, res, user, { text: full, lang, voice }, extra = {}) {
+  // Demo-book TTS audio is identical for every reader, so cache it on disk to save Bulbul credits across demos and judges.
+  const audioCacheDir = join(dataDir, 'audio-cache');
+  mkdirSync(audioCacheDir, { recursive: true });
+
+  async function sendAudioBuffer(req, res, all, type, extra = {}) {
+    const headers = { 'content-type': type, 'cache-control': 'no-store', 'accept-ranges': 'bytes', ...extra };
+    const range = req.headers.range === 'bytes=0-' ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+    const [, from, to] = range ?? [];
+    const start = from ? Number(from) : to ? Math.max(0, all.length - Number(to)) : 0;
+    const end = from && to ? Math.min(Number(to), all.length - 1) : all.length - 1;
+    if (range && start > end) res.writeHead(416, { ...headers, 'content-range': `bytes */${all.length}` }).end();
+    else {
+      res.writeHead(range ? 206 : 200, { ...headers, 'content-length': end - start + 1, ...(range && { 'content-range': `bytes ${start}-${end}/${all.length}` }) });
+      res.end(all.subarray(start, end + 1));
+    }
+  }
+
+  async function sendSpeech(req, res, user, { text: full, lang, voice }, extra = {}, diskKey = null) {
     const text = full.slice(0, 3500); // Sarvam takes no more, and this keeps a lid on the price
+    const diskPath = diskKey ? join(audioCacheDir, `${createHash('sha256').update(JSON.stringify([diskKey, lang, voice, text])).digest('hex')}.aac`) : null;
+    if (diskPath) {
+      const saved = await readFile(diskPath).catch(() => null);
+      if (saved?.length) return sendAudioBuffer(req, res, saved, 'audio/aac', extra);
+    }
     const key = JSON.stringify([user.id, lang, voice, text]);
     forgetOldClips();
     const known = clips.get(key);
@@ -528,6 +550,14 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     clips.delete(key); // so that the clips stay in the order of their last use
     clips.set(key, clip);
     const { type, live, bytes } = await clip.asked;
+    if (diskPath) {
+      bytes.then(async (buf) => {
+        if (!buf.length || closed) return;
+        const tmp = `${diskPath}.${process.pid}.tmp`;
+        await writeFile(tmp, buf);
+        await rename(tmp, diskPath);
+      }).catch(() => {});
+    }
     const headers = { 'content-type': type, 'cache-control': 'no-store', 'accept-ranges': 'bytes', ...extra };
     const range = req.headers.range === 'bytes=0-' ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
     if (!known && !range) {
@@ -538,15 +568,7 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     }
     if (!known) live.cancel().catch(() => {});
     const all = await bytes;
-    const [, from, to] = range ?? [];
-    // "bytes=-500" means the last 500.
-    const start = from ? Number(from) : to ? Math.max(0, all.length - Number(to)) : 0;
-    const end = from && to ? Math.min(Number(to), all.length - 1) : all.length - 1;
-    if (range && start > end) res.writeHead(416, { ...headers, 'content-range': `bytes */${all.length}` }).end();
-    else {
-      res.writeHead(range ? 206 : 200, { ...headers, 'content-length': end - start + 1, ...(range && { 'content-range': `bytes ${start}-${end}/${all.length}` }) });
-      res.end(all.subarray(start, end + 1));
-    }
+    return sendAudioBuffer(req, res, all, type, extra);
   }
 
   // --- making uploads better in the background ---
@@ -851,7 +873,9 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
       const chunks = paras?.length ? chunkForSpeech(paras) : [];
       const chunk = chunks[/^\d{1,3}$/.test(query.get('chunk') ?? '0') ? Number(query.get('chunk')) : -1];
       if (!chunk) throw new HttpError(404, 'There is nothing more to read aloud here.');
-      await sendSpeech(req, res, user, { text: chunk.text, lang: book.language, voice: 'book' }, { 'x-chunks': String(chunks.length) });
+      // Shared disk cache for built-in demo books saves Bulbul TTS credits when DEMO_AUDIO_CACHE=1.
+      const diskKey = process.env.DEMO_AUDIO_CACHE === '1' && book.credit !== 'Your upload' ? `book:${book.id}` : null;
+      await sendSpeech(req, res, user, { text: chunk.text, lang: book.language, voice: 'book' }, { 'x-chunks': String(chunks.length) }, diskKey);
     },
 
     'GET /api/memory'({ user }) {

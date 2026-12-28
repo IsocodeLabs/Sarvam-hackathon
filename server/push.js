@@ -2,8 +2,8 @@ import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 
 // Only real push services: anything else would let a reader make this server call any address.
 const HOSTS = /^(fcm\.googleapis\.com|web\.push\.apple\.com|(.+\.)?push\.services\.mozilla\.com|.+\.notify\.windows\.com)$/;
-// Push services may use this address to report problems. shortcut: placeholder contact, replace before a public launch.
-const CONTACT = 'mailto:hello@example.com';
+// Push services may use this address to report problems. Set VAPID_CONTACT in .env before a public launch.
+const CONTACT = process.env.VAPID_CONTACT?.trim() || 'mailto:contact@isocodelabs.com';
 
 const b64 = (value) => Buffer.from(value).toString('base64url');
 
