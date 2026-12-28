@@ -710,12 +710,58 @@ async function read() {
       link('My books', '#/books', 'btn primary'))];
   }
   const isRescue = new URLSearchParams(location.hash.split('?')[1] || '').get('rescue') === '1';
-  const { bit, finished, image, hook, frame = {}, offerRescue = false, progress } = await api(`/userbooks/${book.id}/bit${isRescue ? '?rescue=1' : ''}`);
+  const {
+    bit, finished, image, hook, frame = {}, offerRescue = false, progress,
+    chapters = [], totalChapters = chapters.length || 1,
+  } = await api(`/userbooks/${book.id}/bit${isRescue ? '?rescue=1' : ''}`);
   if (finished) return finishedBook(book);
 
   main.dataset.place = placeOf(book.id, bit);
   const opened = Date.now();
-  const text = h('div', { class: 'book-text', tabindex: '-1', lang: book.language }, bit.paras.map((para) => h('p', null, para)));
+  const savedFont = Number(localStorage.getItem('readSize')) || 19;
+  let fontSize = Math.max(15, Math.min(26, savedFont));
+  const text = h('div', {
+    class: 'book-text', tabindex: '-1', lang: book.language,
+    style: `font-size:${fontSize}px`,
+  }, bit.paras.map((para) => h('p', null, para)));
+  const setFont = (delta) => {
+    fontSize = Math.max(15, Math.min(26, fontSize + delta));
+    text.style.fontSize = `${fontSize}px`;
+    localStorage.setItem('readSize', String(fontSize));
+  };
+
+  const jumpToChapter = async (chIdx) => {
+    if (chIdx < 0 || chIdx >= chapters.length) return;
+    stopListening();
+    await api(`/userbooks/${book.id}`, { method: 'PATCH', body: { chapter: chIdx, para: 0 } });
+    await load();
+    go('read');
+  };
+
+  const buildTocList = (onJump) => h('ol', { class: 'toc-list' }, chapters.map((ch) => h('li', null,
+    h('button', {
+      type: 'button',
+      class: `toc-item is-${ch.status}`,
+      'aria-current': ch.status === 'current' ? 'true' : null,
+      onclick: () => onJump(ch.index),
+    },
+    h('span', { class: 'toc-num num' }, ch.status === 'done' ? '✓' : String(ch.index + 1)),
+    h('span', { class: 'toc-title', lang: book.language }, ch.title),
+    h('span', { class: 'toc-time num' }, `${ch.minutes}m`)))));
+
+  const openTocModal = () => {
+    const dlg = h('dialog', { class: 'ask toc-dlg' },
+      h('div', { class: 'toc-head' },
+        h('div', null,
+          h('p', { class: 'label' }, 'Chapters'),
+          h('h2', null, book.title)),
+        button('Close', { class: 'btn quiet', onclick: () => { dlg.close(); dlg.remove(); } })),
+      h('p', { class: 'soft toc-sub' }, `${percentRead(progress.percent)} · Chapter ${bit.chapter + 1} of ${totalChapters} · ${about(progress.minutesLeft)} left`),
+      buildTocList(async (idx) => { dlg.close(); dlg.remove(); await jumpToChapter(idx); }));
+    document.body.append(dlg);
+    dlg.showModal();
+  };
+
   const listen = listenControl(book.id, `${bit.from.chapter}.${bit.from.para}.${bit.from.para + bit.paras.length}`, () => done.click()); // hearing it to the end is reading it
   const done = button('Done reading', {
     class: 'btn primary wide',
@@ -731,7 +777,6 @@ async function read() {
         return toast('You have moved on in this book since. This is where you are now.');
       }
       stopListening();
-      // Neither of these may hide that the bit was saved.
       const [next] = await Promise.all([
         result.endsBook ? null : api(`/userbooks/${book.id}/bit`).catch(() => null),
         load().catch(() => {}),
@@ -779,6 +824,30 @@ async function read() {
     h('p', null, 'Been a couple of days? Want a gentle 1-minute comeback bit instead of the full 3 minutes?'),
     button('Just 60 seconds', { class: 'btn', onclick: () => { location.hash = '#/read?rescue=1'; } }));
 
+  const prevCh = bit.chapter > 0 ? chapters[bit.chapter - 1] : null;
+  const nextCh = bit.chapter + 1 < chapters.length ? chapters[bit.chapter + 1] : null;
+
+  const readerBar = h('div', { class: 'reader-bar glass' },
+    h('div', { class: 'reader-crumb' },
+      link('Books', '#/books', 'btn quiet reader-back', icon('back')),
+      h('div', { class: 'reader-meta' },
+        h('strong', { class: 'reader-book' }, book.title),
+        h('span', { class: 'meta' }, `Ch. ${bit.chapter + 1} of ${totalChapters} · ${percentRead(progress.percent)}`))),
+    h('div', { class: 'reader-tools' },
+      button(`Chapters (${totalChapters})`, { class: 'btn toc-trigger', onclick: openTocModal }),
+      h('div', { class: 'font-ctrl', role: 'group', 'aria-label': 'Text size' },
+        button('A−', { class: 'btn quiet', title: 'Smaller text', onclick: () => setFont(-2) }),
+        button('A+', { class: 'btn quiet', title: 'Larger text', onclick: () => setFont(2) })),
+      button('Settings', { class: 'btn quiet', onclick: () => openBookSettings(book) })));
+
+  const chapterNav = h('div', { class: 'chapter-nav' },
+    prevCh
+      ? button(`← Ch. ${prevCh.index + 1}: ${prevCh.title}`, { class: 'btn quiet nav-ch prev', onclick: () => jumpToChapter(prevCh.index) })
+      : h('span', null),
+    nextCh
+      ? button(`Ch. ${nextCh.index + 1}: ${nextCh.title} →`, { class: 'btn quiet nav-ch next', onclick: () => jumpToChapter(nextCh.index) })
+      : h('span', null));
+
   return [
     me.dropNotice && h('div', { class: 'notice panel glass' },
       h('p', null, me.dropNotice),
@@ -790,27 +859,39 @@ async function read() {
         }),
       })),
     rescueBar,
+    readerBar,
     h('div', { class: 'read' },
-      h('div', { class: 'side' },
+      h('aside', { class: 'side' },
         h('section', { class: 'chapter panel glass' },
           image && h('figure', null, h('img', { class: 'chapter-art', src: image.src, alt: image.alt, title: image.credit })),
-          h('p', { class: 'label' }, chapterLabel(book, bit)),
-          heading(bit.chapterTitle, book.language),
+          h('div', { class: 'ch-progress-row' },
+            donutChart(progress.percent, 'read so far', 60),
+            h('div', null,
+              h('p', { class: 'label' }, `Chapter ${bit.chapter + 1} of ${totalChapters}`),
+              h('p', { class: 'ch-title-sm', lang: book.language }, bit.chapterTitle),
+              h('p', { class: 'meta' }, `${about(progress.minutesLeft)} left in book`))),
           book.lastReadAt && book.daysAway >= 2
-            ? h('p', { class: 'hook lead' }, 'Riya is glad to see you back. You stopped right here—ready to dive in?')
-            : hook && h('p', { class: 'hook lead' }, hook),
-          h('progress', { class: 'progress', max: 100, value: progress.percent, 'aria-label': 'Read so far' }),
-          h('p', { class: 'meta' }, `${percentRead(progress.percent)}, ${about(progress.minutesLeft)} left in the book`),
+            ? h('p', { class: 'hook' }, 'Riya is glad to see you back. You stopped right here—ready to dive in?')
+            : hook && h('p', { class: 'hook' }, hook),
           !voiceOff()
-            ? h('div', { class: 'actions' }, listen.button, button('Call Riya now', { onclick: () => callNow(book.id) }, icon('phone')))
+            ? h('div', { class: 'actions' }, listen.button, button('Call Riya', { onclick: () => callNow(book.id) }, icon('phone')))
             : h('p', { class: 'hint' }, voiceOff()),
-          listen.status)),
+          listen.status),
+        chapters.length > 0 && h('section', { class: 'toc-panel panel glass' },
+          h('div', { class: 'toc-panel-head' },
+            h('h2', null, 'Chapters'),
+            h('span', { class: 'meta' }, `${totalChapters} total`)),
+          buildTocList(jumpToChapter))),
       h('article', { class: 'sheet' },
+        h('header', { class: 'sheet-head' },
+          h('p', { class: 'label' }, `${chapterLabel(book, bit)} · ${isRescue ? '1-min rescue bit' : bitTime(bit)}`),
+          heading(bit.chapterTitle, book.language),
+          h('p', { class: 'meta' }, 'Tap any paragraph to ask Riya (no spoilers) · Every word is the author’s original text')),
         bridgeCard,
-        h('p', { class: 'label' }, `${isRescue ? '1-minute rescue bit' : 'Your next bit'}, ${bitTime(bit)} · Tap any paragraph to ask Riya`),
         text,
         cliffCard,
-        done),
+        done,
+        chapterNav),
       nextCallRow()),
   ];
 }

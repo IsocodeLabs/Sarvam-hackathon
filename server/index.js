@@ -986,7 +986,18 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
         prefetchNextBit({ db, book, afterPosition: bit.to, targetWords: userBook.bitWords, ownerId: user.id, brain: groq, now });
       }
       const { image, hook, tryThis, askThis } = book.chapters[bit.chapter];
-      return { bit, image, hook, frame, offerRescue: daysAway >= 2 && !isRescue, progress: progress(book, userBook), tryThis, askThis };
+      const chapters = book.chapters.map((c, index) => ({
+        index,
+        title: c.title,
+        minutes: Math.max(1, Math.ceil(c.paras.reduce((s, p) => s + countWords(p), 0) / 150)),
+        status: index < bit.chapter ? 'done' : index === bit.chapter ? 'current' : 'upcoming',
+      }));
+      return {
+        bit, image, hook, frame, offerRescue: daysAway >= 2 && !isRescue,
+        progress: progress(book, userBook), tryThis, askThis,
+        bookTitle: book.title, author: book.author || '', bookKind: book.kind,
+        totalChapters: book.chapters.length, chapters,
+      };
     },
 
     async 'POST /api/userbooks/:id/ask'({ req, user, id }) {

@@ -397,3 +397,58 @@ h3 { margin: 0 0 8px; font-size: 1rem; font-weight: 600; }
 .dictate-pill-btn:disabled { opacity: 0.5; cursor: default; }
 @media (min-width: 768px) { .dictate-pill { bottom: 28px; } }
 @media (prefers-reduced-motion: reduce) { .dictate-mic.recording, .dictate-spin { animation: none; } }
+
+/* ---- holistic reader toolbar, chapter list & drawer ---- */
+.reader-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 14px; margin-bottom: 16px; padding: 8px 14px; border-radius: var(--r-lg);
+}
+.reader-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.reader-back { min-height: 40px; padding: 6px 12px; }
+.reader-meta { display: flex; flex-direction: column; min-width: 0; }
+.reader-book { font-size: 0.95rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 44vw; }
+.reader-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.reader-tools .btn { min-height: 38px; padding: 6px 12px; font-size: 0.875rem; }
+.font-ctrl { display: inline-flex; border: 1px solid var(--edge); border-radius: var(--r-pill); overflow: hidden; }
+.font-ctrl .btn { border: 0; border-radius: 0; padding: 4px 10px; min-height: 36px; }
+
+.ch-progress-row { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.ch-title-sm { font-weight: 600; line-height: 1.3; margin-top: 2px; }
+.sheet-head { margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--edge); }
+.sheet-head h1 { font-size: clamp(1.75rem, 1.2rem + 1.8vw, 2.5rem); margin: 4px 0 6px; }
+
+.toc-panel { display: none; margin-top: 14px; padding: 16px !important; }
+.toc-panel-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+.toc-list { list-style: none; display: grid; gap: 4px; max-height: 340px; overflow-y: auto; padding-right: 4px; }
+.toc-item {
+  display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: var(--r-md);
+  background: transparent; color: var(--fg); text-align: left; cursor: pointer; font-size: 0.9rem;
+}
+.toc-item:hover { background: var(--glass-hover); }
+.toc-item.is-current { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.toc-item.is-done .toc-num { background: var(--fg); color: var(--bg); }
+.toc-num {
+  display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--line); color: var(--fg); font-size: 0.75rem; font-weight: 700;
+}
+.toc-item.is-current .toc-num { background: var(--accent); color: var(--on-accent); }
+.toc-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toc-time { color: var(--fg-2); font-size: 0.75rem; }
+
+.toc-dlg { width: min(500px, calc(100vw - 24px)); max-height: 82vh; overflow-y: auto; }
+.toc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.toc-sub { margin: 8px 0 14px; }
+.toc-dlg .toc-list { max-height: 55vh; }
+
+.chapter-nav {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--edge);
+}
+.nav-ch { max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.875rem; }
+@media (min-width: 1000px) {
+  .toc-panel { display: block; }
+  .side .chapter-art { aspect-ratio: 16 / 7; }
+  .reader-book { max-width: 340px; }
+  .read { grid-template-columns: minmax(280px, 4fr) minmax(0, 8fr); }
+}
