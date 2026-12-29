@@ -530,7 +530,9 @@ export async function start({ port = 3000, dataDir = './data', now = Date.now, b
     const listen = async () => {
       const { title, author } = contextOf(call).book;
       // The price of the longest clip Sarvam takes, 30 seconds.
-      return (await paid(user, 0.25, () => sarvam.transcribe(input.audio, { mime: 'audio/wav', lang: user.lang, keyterms: [title, author, 'stop', 'बस करो', 'रुको'].filter(Boolean), timeoutMs: 6000 }))).text.trim();
+      // Only pass book-specific nouns as keyterms; biasing STT with stop phrases ('stop', 'बस करो', 'रुको')
+      // causes Saaras v4 to hallucinate them on short noise/echo clips and hang up the call.
+      return (await paid(user, 0.25, () => sarvam.transcribe(input.audio, { mime: 'audio/wav', lang: user.lang, keyterms: [title, author].filter(Boolean), timeoutMs: 6000 }))).text.trim();
     };
     if (call.status !== 'active') {
       // Hung up while their words were still on the way: a cry for help in them must be heard all the same.

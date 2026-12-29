@@ -1185,7 +1185,8 @@ test('an answer that got lost is sent again, and her own voice is not taken for 
   assert.equal((await me.post(`/api/calls/${id}/turn?n=4`, wav, { 'content-type': 'audio/wav' })).resume, false, 'their "stop" over her voice still counts');
   const sent = fake.requests.filter((r) => r.path === '/speech-to-text').at(-1).body;
   assert.equal(sent.language_code, 'hi-IN');
-  assert.ok(JSON.parse(sent.keyterms).includes('stop'));
+  const sentTerms = JSON.parse(sent.keyterms ?? '[]');
+  assert.ok(!sentTerms.includes('stop') && !sentTerms.includes('बस करो') && !sentTerms.includes('रुको'), 'stop phrases must not bias STT keyterms');
 });
 
 test('what they say on top of her voice is heard, and a yes that repeats her question counts', async (t) => {
