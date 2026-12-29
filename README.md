@@ -36,13 +36,13 @@ this shows the idea is worth trying, not that this app works as well.
 - **Your own book.** Upload a PDF or text file, or photograph the pages.
 - **12 ways to talk.** Hinglish, Hindi, English and 9 more Indian languages. The book stays in its own language.
 - **"What I remember about you."** The next call opens with your own words from last time. Books lists every note it keeps, with a delete button on each.
-- **Three places, one next tap.** Read, Calls and Books. Starting takes a few taps, and each screen has one coloured button: the next thing to do.
+- **Four places, one next tap.** Read, Calls, Journal and Books. Starting takes a few taps, and each screen has one coloured button: the next thing to do.
 
 Limits built into code, not left to a model: no calls before 7 am or after 10 pm, clear words for "stop" end the call,
 three ignored calls drop your plan by one level (a ring you had no way to hear does not count), and the caller is only given the pages before your place in the book, the bit it
 is reading, and a one-line teaser of the chapter you are on.
 If someone sounds in danger, it drops the book, gives the Tele-MANAS helpline (14416) with a button to call it, and stops calling.
-Words that may only be an accident, a medicine or a joke are judged by Sarvam Prism, and count as danger if it does not answer.
+Words that may only be an accident, a medicine or a joke are judged by the AI classifier (Groq when `GROQ_API_KEY` is set, Sarvam Prism fallback), and count as danger if it does not answer.
 
 ## How it uses Sarvam & Groq (V2 Architecture)
 
@@ -65,16 +65,16 @@ All Groq calls go through a 4-model failover router (`server/groq.js`) with per-
 ## New in V2 (Adhoori × Riya)
 
 - **Riya mascot & USP:** Riya (curious, reading, cheering, ringing moods) welcomes readers on Home, calls them back, and celebrates unlocks.
-- **Smart spoiler-safe bit bookends:** Author's prose stays 100% verbatim while Riya wraps each bit with a natural paragraph cut, opening *Catch Up* bridge, and closing *Coming Up* cliffhanger (prefetched `N+1` and cached).
-- **Fresh books & optional discovery chat:** Start brand-new from page 1 or resume where you stopped; *"why"* is optional, with a text/voice pre-read chat with Riya to discover your reason.
-- **Tailored feedback, voice dictation & living journal:** Post-bit feedback tied to that bit, mic dictation (Saaras v4), one-tap chapter discussion calls, and AI journal proposals that merge into **one entry per bit** when both call and feedback occur.
-- **Call logs & missed-call notifications:** Track every call and missed call with its reason, unread nav badge, and Home missed-call banner.
+- **Smart spoiler-safe bit bookends & reader UI:** Author's prose stays 100% verbatim while Riya wraps each bit with a natural paragraph cut, opening *Catch Up* bridge, and closing *Coming Up* cliffhanger (`N+1` prefetched & cached). Includes an always-visible top chapter strip, TOC sidebar/drawer, breadcrumbs, font controls, bit counter, and previous/next bit & chapter navigation.
+- **Fresh books, smart imports & discovery chat:** Start brand-new from page 1 or resume where you stopped; *"why"* is optional, with a text/voice pre-read chat with Riya to discover your reason. Import-time book overview & chapter naming automatically splits long documents into named chapters.
+- **Global voice dictation, tailored feedback & dedicated Journal:** Wispr Flow-style voice dictation (`saaras:v4`) in every text box, post-bit feedback tied to that exact bit, one-tap chapter discussion calls, and a dedicated **Journal** tab + Home journal card merging call and feedback into **one entry per bit**.
+- **Call logs, timing & missed-call notifications:** Track every call and missed call with its reason, unread nav badge, Home missed-call banner, faster call openings, silence prompts (twice every 5s, then 10s wait + goodbye), and clean STT handling without phantom `"bas karo"` hang-ups.
 - **Per-book settings & Google Calendar OAuth 2.0:** Plug-and-play `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` auto-sync for scheduled calls and promised callbacks. *(Demo mode: enabled for added Google test users while OAuth verification is pending.)*
-- **Visual progress & gamification:** SVG donut progress charts, 7 unlockable profile badges, 1-minute *Rescue Bits* after 2+ days away, tap-to-ask paragraphs, and daily cached pattern insights.
+- **Visual progress & gamification:** SVG donut progress charts, 7 unlockable profile badges (including *Comeback Reader*), 1-minute *Rescue Bits* after 2+ days away, tap-to-ask spoiler-safe paragraphs, and daily cached pattern insights.
 
 ## How it looks, and why
 
-One painted world, from [isocodelabs.com](https://isocodelabs.com), sits behind every screen: a sky, a strip of flowers and an open book.
+One painted world sits behind every screen: a sky, a strip of flowers and an open book.
 Words sit on quiet glass panels, and the book's text on a plain sheet.
 
 Only the next tap has colour. It is marigold: a deep one by day, a bright one at night.
@@ -120,11 +120,10 @@ A call with one 3-minute reading costs about ₹6 to ₹9 before GST by Sarvam's
 in `.env` stops new voice work once the day's estimate reaches it, one reader can use at most a quarter of it, and one
 network address at most half. Raise it before several people on one Wi-Fi try the app.
 
-To host it: one always-on Node 24 process with 1 GB of memory and a disk that survives restarts (set `DATA_DIR` to it), `TRUST_PROXY=1` behind the host's
-proxy (without it all visitors count as one address and share its limits), and HTTPS, because browsers only allow the microphone on secure pages.
+To host it (includes `Dockerfile` & `.dockerignore` for Cloud Run / Render / Railway / Fly): one always-on Node 24 process (`min=1`, `max=1`, **CPU always allocated**, `1 GiB` RAM, port `3000`), a disk that survives restarts if you want persistent SQLite (`DATA_DIR`; `/tmp/adhoori` works for ephemeral demos), `DEMO_AUDIO_CACHE=1`, `TRUST_PROXY=1` behind the host's proxy (without it all visitors count as one address and share its limits), and **HTTPS** (browsers only allow the microphone and Web Push on secure pages).
 
 Calls ring while the app is open. With notifications allowed, a notification tells you when it is closed (on an iPhone, add the app to
-your Home Screen first). It does not call a phone number.
+your Home Screen first). It does not call a phone number (PSTN).
 
 ## What is kept
 
@@ -138,6 +137,6 @@ words are erased when it ends, the last goodbye about 10 minutes later.
 *How to Live on 24 Hours a Day* by Arnold Bennett and *The Hound of the Baskervilles* by Arthur Conan Doyle, from texts prepared by
 Project Gutenberg volunteers. Both are out of copyright in India. A short exchange with racist wording in chapter 4 of the
 *Hound* is left out, because the app reads aloud. The preface of *How to Live* and the dedication of the *Hound* are left out too. The chapter pictures were drawn for this project.
-The sky, flowers and open book come from isocodelabs.com, our own site.
+The sky, flowers and open book artwork are custom assets made for this project.
 
 Fonts: Anton, Khand, Literata, Noto Sans and Serif Devanagari and Space Mono from Google Fonts, and General Sans from Fontshare.
